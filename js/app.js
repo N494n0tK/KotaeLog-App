@@ -12,27 +12,57 @@
   const noLabel = (w) => (w.no === null ? "" : `No.${w.no}`);
 
   // 1教科分の問題を整える（重複を除き、整理番号順に並べる）
+  // 同じ問題かどうかは「答え（word）と問題文（meaning）の組」で決める。
+  // 答えが同じでも問題文が違えば別の問題（一問一答の「源頼朝が開いた幕府は？」「御成敗式目を定めた幕府は？」→ 鎌倉幕府）。
+  // 同じ組が別のテストにもあれば1つにまとめ、どちらのテストにも出す（学習記録も共通）。
   function normalize(items, subjectName) {
-    const seen = new Set();
+    const byPair = new Map();
+    const usedWords = new Set();
+    const usedKeys = new Set();
+    const list = [];
+    (Array.isArray(items) ? items : []).forEach((raw) => {
+      if (!raw || !raw.word || !raw.meaning) return;
+      const word = String(raw.word);
+      const meaning = String(raw.meaning);
+      // どのテスト（定期考査）の問題か。書いていない問題は ""（テスト未設定）
+      const test = typeof raw.test === "string" ? raw.test.trim() : "";
+      const pair = `${word}\n${meaning.trim()}`;
+      const same = byPair.get(pair);
+      if (same) {
+        if (same.tests.includes(test)) console.warn(`[${subjectName}] 同じ問題が重複しているため1つにまとめました（${word}）`);
+        else same.tests.push(test);
+        return;
+      }
+      // 学習記録のキー。その答えで最初の問題は答えのまま（以前の記録をそのまま引き継ぐ）、
+      // 同じ答えの2問目からは「答え#問題文」で別に記録する
+      let key = usedWords.has(word) ? `${word}#${meaning.trim()}` : word;
+      while (usedKeys.has(key)) key += "#";
+      usedWords.add(word);
+      usedKeys.add(key);
+      const w = {
+        key,
+        no: raw.no === undefined || raw.no === null || raw.no === "" ? null : raw.no,
+        word,
+        reading: raw.reading ? String(raw.reading) : "",
+        meaning,
+        example: raw.example ? String(raw.example) : "",
+        category: raw.category ? String(raw.category) : "その他",
+        tests: [test],
+        synonyms: Array.isArray(raw.synonyms) ? raw.synonyms : [],
+        antonyms: Array.isArray(raw.antonyms) ? raw.antonyms : [],
+      };
+      byPair.set(pair, w);
+      list.push(w);
+    });
+    // 整理番号の重複はテストごとに確かめる（テストごとに 1 から振り直すことがあるため）
     const seenNo = new Set();
-    const list = (Array.isArray(items) ? items : [])
-      .filter((w) => w && w.word && w.meaning && !seen.has(w.word) && seen.add(w.word))
-      .map((w) => ({
-        no: w.no === undefined || w.no === null || w.no === "" ? null : w.no,
-        word: String(w.word),
-        reading: w.reading ? String(w.reading) : "",
-        meaning: String(w.meaning),
-        example: w.example ? String(w.example) : "",
-        category: w.category ? String(w.category) : "その他",
-        // どのテスト（定期考査）の問題か。書いていない問題は ""（テスト未設定）
-        test: typeof w.test === "string" ? w.test.trim() : "",
-        synonyms: Array.isArray(w.synonyms) ? w.synonyms : [],
-        antonyms: Array.isArray(w.antonyms) ? w.antonyms : [],
-      }));
     list.forEach((w) => {
       if (w.no === null) return;
-      if (seenNo.has(String(w.no))) console.warn(`[${subjectName}] 整理番号 ${w.no} が重複しています（${w.word}）`);
-      seenNo.add(String(w.no));
+      w.tests.forEach((t) => {
+        const id = `${t}\n${w.no}`;
+        if (seenNo.has(id)) console.warn(`[${subjectName}] 整理番号 ${w.no} が重複しています（${w.word}）`);
+        seenNo.add(id);
+      });
     });
     // 整理番号順に並べる（番号のない語は末尾、書いた順のまま）
     return list
@@ -65,6 +95,27 @@
     })
     .map(([t]) => t);
 
+  // 教科の種類で画面の言葉を変える。単語帳（vocab）は「語・意味」、一問一答（qa）は「答え・問題」
+  // （問題データの word が答え・語、meaning が問題文・意味）
+  const LABELS = {
+    vocab: {
+      noun: "語", unit: "語", term: "語", def: "意味",
+      askDef: "この語の意味は？", askTerm: "この意味を表す語は？",
+      search: "語・読み・意味・番号で検索",
+      needTwo: "クイズには意味の異なる語が2つ以上必要です。",
+    },
+    qa: {
+      noun: "問題", unit: "問", term: "答え", def: "問題",
+      askDef: "この答えになる問題は？", askTerm: "答えは？",
+      search: "問題・答え・番号で検索",
+      needTwo: "クイズには問題が2つ以上必要です。",
+    },
+  };
+  // index.json に kind が無い教科は、問題文の多くが「？」で終わっていれば一問一答とみなす
+  const guessKind = (items) =>
+    items.length && items.filter((w) => /[？?]\s*$/.test(w.meaning)).length >= items.length / 2 ? "qa" : "vocab";
+  const labelsOf = (s) => LABELS[s?.kind] || LABELS.vocab;
+
   let SUBJECTS = [];
   function loadSubjects() {
     SUBJECTS = DATA.subjects().filter(s => s?.id != null).map((s, i) => {
@@ -73,8 +124,10 @@
         id: String(s.id),
         name: String(s.name || s.id),
         color: Array.isArray(s.color) && s.color.length === 2 && s.color.every(isHex) ? s.color : FALLBACK_COLORS[i % FALLBACK_COLORS.length],
+        kind: s.kind === "qa" || s.kind === "vocab" ? s.kind : guessKind(all),
         all, // 全テストの問題
-        tests: sortTests([...new Set(all.map((w) => w.test))]),
+        byKey: new Map(all.map((w) => [w.key, w])),
+        tests: sortTests([...new Set(all.flatMap((w) => w.tests))]),
         test: "", // 学習するテスト（applyTests で決める）
         words: all, // 学習するテストの問題
       };
@@ -84,13 +137,16 @@
   const subjectById = (id) => SUBJECTS.find((s) => s.id === id) || null;
   const subjStyle = (s) => `--c1:${s.color[0]};--c2:${s.color[1]}`;
   const subjInitial = (s) => [...s.name][0] || "?";
+  // 学習記録（キー）から画面に出す答え・語を引く。問題が消えていたらキーの答えの部分を出す
+  const wordOfLog = (e) => subjectById(e.s)?.byKey.get(e.w)?.word ?? String(e.w).split("#")[0];
 
   // いま選んでいる教科（切り替えるとまとめて差し替わる）
   let SUBJ = null;
   let SID = "";
   let WORDS = [];
   let CATEGORIES = [];
-  let BY_WORD = new Map();
+  let BY_KEY = new Map(); // 学習記録のキー → 問題
+  let L = LABELS.vocab; // 画面の言葉
 
   // ---------- 保存 ----------
   // 学習の進み具合は教科ごと（progress[教科ID][見出し語]）。解答の履歴は log に全教科まとめて持つ
@@ -136,27 +192,46 @@
     reportedSaveFailure = false;
     return true;
   };
+  // 進み具合は問題のキー（w.key）ごと
   const progMap = (sid = SID) => store.progress[sid] || (store.progress[sid] = {});
-  const progIn = (sid, word) => progMap(sid)[word] || { s: NEW, ok: 0, ng: 0, streak: 0, star: false };
-  const prog = (word) => progIn(SID, word);
-  const setProg = (word, patch) => {
-    progMap()[word] = Object.assign({}, prog(word), patch, { t: Date.now() });
+  const progIn = (sid, key) => progMap(sid)[key] || { s: NEW, ok: 0, ng: 0, streak: 0, star: false };
+  const prog = (key) => progIn(SID, key);
+  const setProg = (key, patch) => {
+    progMap()[key] = Object.assign({}, prog(key), patch, { t: Date.now() });
     save();
   };
-  const statusOf = (word) => prog(word).s || NEW;
-  const isWeak = (word) => {
-    const p = prog(word);
+  const statusOf = (key) => prog(key).s || NEW;
+  const isWeak = (key) => {
+    const p = prog(key);
     return p.star || (p.ng > 0 && p.s !== MASTERED);
   };
-  const masteredIn = (s) => s.words.filter((w) => (progIn(s.id, w.word).s || NEW) === MASTERED).length;
+  const masteredIn = (s) => s.words.filter((w) => (progIn(s.id, w.key).s || NEW) === MASTERED).length;
 
-  // 解答を1件記録する（カード = c / クイズ = q）。直近10回の結果は語ごとにも持っておく
-  function logAnswer(word, ok, mode, patch) {
-    const h = ((prog(word).h || "") + (ok ? "1" : "0")).slice(-10);
-    const entry = { t: Date.now(), s: SID, w: word, ok: ok ? 1 : 0, m: mode };
+  // ---------- 復習の時期（間隔反復） ----------
+  // 正解するたびに段階（lv）が1つ上がり、次の復習までの日数が延びる。間違えると 0 に戻る。
+  // 「覚えた」の語で、前に答えてからその日数がたったものが「今日の復習」に出る
+  const REVIEW_DAYS = [0, 1, 3, 7, 14, 30];
+  const MAX_LV = REVIEW_DAYS.length - 1;
+  // 段階を記録する前の学習記録は、今の状態と連続正解の数から決める
+  const levelOf = (p) => (Number.isInteger(p.lv) ? p.lv : p.s === MASTERED ? Math.min(Math.max(p.streak || 1, 1), 3) : 0);
+  const daysBetween = (a, b) => {
+    const x = new Date(a), y = new Date(b);
+    x.setHours(12, 0, 0, 0);
+    y.setHours(12, 0, 0, 0);
+    return Math.round((y - x) / 864e5);
+  };
+  const isDue = (p, now = Date.now()) =>
+    p.s === MASTERED && daysBetween(p.a ?? p.t ?? now, now) >= REVIEW_DAYS[Math.max(1, levelOf(p))];
+  const dueWords = (list = WORDS) => list.filter((w) => isDue(prog(w.key)));
+
+  // 解答を1件記録する（カード = c / クイズ = q）。直近10回の結果は問題ごとにも持っておく
+  function logAnswer(key, ok, mode, patch) {
+    const p = prog(key);
+    const h = ((p.h || "") + (ok ? "1" : "0")).slice(-10);
+    const entry = { t: Date.now(), s: SID, w: key, ok: ok ? 1 : 0, m: mode };
     store.log.push(entry);
     if (store.log.length > MAX_LOG) store.log.splice(0, store.log.length - MAX_LOG);
-    setProg(word, Object.assign({ h }, patch));
+    setProg(key, Object.assign({ h, lv: ok ? Math.min(MAX_LV, levelOf(p) + 1) : 0, a: entry.t }, patch));
     return entry;
   }
 
@@ -235,7 +310,7 @@
   function applyTests() {
     SUBJECTS.forEach((s) => {
       s.test = testOf(s);
-      s.words = s.test === ALL_TESTS || s.tests.length < 2 ? s.all : s.all.filter((w) => w.test === s.test);
+      s.words = s.test === ALL_TESTS || s.tests.length < 2 ? s.all : s.all.filter((w) => w.tests.includes(s.test));
     });
   }
   const testName = (t) => (t === ALL_TESTS ? "すべてのテスト" : t || "テスト未設定");
@@ -251,10 +326,10 @@
     store.settings.tests = tests;
     save();
     applyTests();
+    // 問題が入れ替わるので、その教科の途中のカード・クイズは終わりにする
+    dropStudy(sid);
     if (sid === SID) {
       useSubject(SID);
-      deck = null;
-      quiz = null;
       cardOpts.stage = "setup";
       listOpts.cat = "all";
     }
@@ -267,7 +342,8 @@
     SID = SUBJ ? SUBJ.id : "";
     WORDS = SUBJ ? SUBJ.words : [];
     CATEGORIES = [...new Set(WORDS.map((w) => w.category))];
-    BY_WORD = new Map(WORDS.map((w) => [w.word, w]));
+    BY_KEY = new Map(WORDS.map((w) => [w.key, w]));
+    L = labelsOf(SUBJ);
     // 教科の色をアプリ全体のアクセントにする（CSS 側でなめらかに移り変わる）
     if (SUBJ) {
       const root = document.documentElement.style;
@@ -292,7 +368,7 @@
   };
   const counts = (list = WORDS) => {
     const c = [0, 0, 0];
-    list.forEach((w) => c[statusOf(w.word)]++);
+    list.forEach((w) => c[statusOf(w.key)]++);
     return c;
   };
 
@@ -311,9 +387,12 @@
   }
 
   // ---------- ガラスに触れたときの質感 ----------
-  // 押す：指の位置に光が集まり、縁が光り、少し沈んで指の方へ引っぱられる
-  // 離す：ぷるんと揺れて戻り、指の位置から波紋が広がる（＋対応端末では軽い触覚フィードバック）
+  // 操作の部品（ガラス・ボタン）：押すと指の位置に光が集まって縁が光り、ぷくっとふくらんで指の方へ引っぱられる。
+  //   離すとぷるんと揺れて戻り、指の位置から波紋が広がる（＋対応端末では軽い触覚フィードバック）
+  // 中身の面（タイル・カード・選択肢）と一覧の行：光を控えめにして、わずかに沈むだけ（揺れ・波紋なし）
   const motionPreference = window.matchMedia("(prefers-reduced-motion: reduce)");
+  const CALM = ".surface, .word-main, .unit-row, .log-row, .subj-opt";
+  const ROW = ".word-main, .unit-row, .log-row, .subj-opt"; // 行は大きさを変えない
   let pressed = null;
 
   // iOS 18 以降の Safari は、スイッチ型チェックボックスを切り替えると触覚フィードバックが出る
@@ -353,14 +432,14 @@
     ).onfinish = () => r.remove();
   }
 
-  // 離したときの揺れ。大きい要素ほど控えめにする
+  // 離したときの揺れ（ふくらんだところから、ばねのように縮んで戻る）。大きい要素ほど控えめにする
   function jelly(el, k) {
     el.animate(
       [
-        { scale: `${1 - 0.04 * k}` },
-        { scale: `${1 + 0.035 * k} ${1 - 0.025 * k}`, offset: 0.3 },
-        { scale: `${1 - 0.012 * k} ${1 + 0.014 * k}`, offset: 0.58 },
-        { scale: `${1 + 0.004 * k} ${1 - 0.004 * k}`, offset: 0.8 },
+        { scale: `${1 + 0.05 * k}` },
+        { scale: `${1 - 0.03 * k} ${1 + 0.02 * k}`, offset: 0.32 },
+        { scale: `${1 + 0.012 * k} ${1 - 0.01 * k}`, offset: 0.6 },
+        { scale: `${1 - 0.004 * k}`, offset: 0.82 },
         { scale: "1" },
       ],
       { duration: 560, easing: "ease-out" }
@@ -369,19 +448,16 @@
 
   function release(tap) {
     if (!pressed) return;
-    const { el, k, lx, ly, r } = pressed;
+    const { el, k, lx, ly, r, calm } = pressed;
     pressed = null;
     el.classList.remove("is-pressed");
     el.style.setProperty("--pull-x", "0px");
     el.style.setProperty("--pull-y", "0px");
     if (!tap || !el.isConnected) return;
     haptic();
-    if (motionPreference.matches) return;
-    // カード本体はめくる動きがあるので、揺れと波紋はボタン類だけ
-    if (!el.matches(".face")) {
-      jelly(el, k);
-      ripple(el, lx, ly, r);
-    }
+    if (motionPreference.matches || calm) return;
+    jelly(el, k);
+    ripple(el, lx, ly, r);
   }
 
   document.addEventListener("pointerdown", (e) => {
@@ -391,12 +467,13 @@
     const r = el.getBoundingClientRect();
     const lx = e.clientX - r.left;
     const ly = e.clientY - r.top;
-    // 小さいボタンはしっかり、大きいカードはわずかに沈む
+    // 小さいボタンほどしっかり、大きいものほど控えめに動く
     const k = Math.max(0.3, Math.min(1, 140 / Math.max(r.width, r.height)));
-    el.style.setProperty("--press-scale", String(1 - 0.045 * k));
+    const calm = el.matches(CALM);
+    el.style.setProperty("--press-scale", String(el.matches(ROW) ? 1 : calm ? 1 - 0.02 * k : 1 + 0.05 * k));
     setLight(el, lx, ly);
     el.classList.add("is-pressed");
-    pressed = { el, id: e.pointerId, x0: e.clientX, y0: e.clientY, k, lx, ly, r };
+    pressed = { el, id: e.pointerId, x0: e.clientX, y0: e.clientY, k, lx, ly, r, calm };
   }, { passive: true });
 
   document.addEventListener("pointermove", (e) => {
@@ -409,7 +486,8 @@
     pressed.lx = e.clientX - r.left;
     pressed.ly = e.clientY - r.top;
     setLight(el, pressed.lx, pressed.ly);
-    // 指の方へ液体のように少しだけ引っぱられる
+    // 指の方へ液体のように少しだけ引っぱられる（中身の面は動かさない）
+    if (pressed.calm) return;
     el.style.setProperty("--pull-x", `${(dx * 0.35 * k).toFixed(2)}px`);
     el.style.setProperty("--pull-y", `${(dy * 0.35 * k).toFixed(2)}px`);
   }, { passive: true });
@@ -554,10 +632,12 @@
     if (name !== "cards" || !params.setup) dropEmptyUnitSel();
     current = name;
     view.dataset.page = name;
+    document.body.dataset.page = name;
     closeSheet();
     closeSubjMenu();
-    setTitle(TITLES[name] || "");
-    badgeEl.textContent = "";
+    // 上のバーの見出し：ホームではアプリ名、ほかの画面では画面名
+    setTitle(name === "home" ? "コタエログ" : TITLES[name] || "");
+    setBadge("");
     $$("#drawerNav button").forEach((b) => b.classList.toggle("on", b.dataset.nav === name));
     release(false);
     enterAnim();
@@ -566,6 +646,7 @@
     stagger();
     countUp();
     updateDrawerSub();
+    saveStudy(); // 開いている画面を覚えておく（開き直したときに続きから出すため）
   }
   // 同じ画面を描き直す（絞り込みの切り替えなど）
   function rerender() {
@@ -585,7 +666,13 @@
 
   function updateDrawerSub() {
     const c = counts();
-    $("#drawerSub").textContent = SUBJ ? `${SUBJ.name} ・ ${WORDS.length}語中 ${c[MASTERED]}語 習得` : "問題を読み込んでください";
+    $("#drawerSub").textContent = SUBJ ? `${SUBJ.name} ・ ${WORDS.length}${L.unit}中 ${c[MASTERED]}${L.unit} 習得` : "問題を読み込んでください";
+  }
+
+  // 上のバーの見出しの下に出す小さな進み具合（「3 / 20」など）
+  function setBadge(text) {
+    badgeEl.textContent = text;
+    $("#topbar").classList.toggle("has-badge", !!text);
   }
 
   // 教科の選択肢（右上のプルダウン・サイドバーのプルダウンで共通）
@@ -594,7 +681,7 @@
     const m = masteredIn(s);
     return `<button class="subj-opt press ${on ? "on" : ""}" data-subject="${esc(s.id)}" role="menuitemradio" aria-checked="${on}" style="${subjStyle(s)}">
       <span class="subj-ini sm">${esc(subjInitial(s))}</span>
-      <span class="grow"><b>${esc(s.name)}</b><small>${s.words.length ? `${s.words.length}語 ・ 習得 ${rate(m, s.words.length)}%` : "準備中"}</small></span>
+      <span class="grow"><b>${esc(s.name)}</b><small>${s.words.length ? `${s.words.length}${labelsOf(s).unit} ・ 習得 ${rate(m, s.words.length)}%` : "準備中"}</small></span>
       <span class="subj-tick">${icon("check")}</span>
     </button>`;
   };
@@ -611,26 +698,72 @@
     }
     $("#drawerSubjWrap").hidden = !SUBJECTS.length;
     $("#drawerSubjects").innerHTML = SUBJECTS.map(subjOpt).join("");
-    $("#subjMenu").innerHTML = `<div class="menu-title">教科</div>${SUBJECTS.map(subjOpt).join("")}`;
+    $("#subjMenuBody").innerHTML = `<div class="menu-title">教科</div>${SUBJECTS.map(subjOpt).join("")}`;
     updateDrawerSub();
   }
 
-  // 右上の教科プルダウン
+  // 右上の教科プルダウン。教科ボタンそのものが伸びてメニューになり、閉じると教科ボタンに縮んで戻る
+  // （Liquid Glass のモーフィング。メニューは教科ボタンの右上を起点に重なって開く）
+  const subjMenu = $("#subjMenu");
+  const menuGlass = $(".menu-glass", subjMenu);
+  const menuBody = $("#subjMenuBody");
   const subjMenuOpen = () => document.body.classList.contains("menu-open");
+  let menuAnims = [];
+
+  function placeSubjMenu() {
+    const r = $("#subjPill").getBoundingClientRect();
+    subjMenu.style.setProperty("--menu-top", `${Math.round(r.top)}px`);
+    subjMenu.style.setProperty("--menu-right", `${Math.max(8, Math.round(innerWidth - r.right))}px`);
+  }
+  window.addEventListener("resize", () => { if (subjMenuOpen()) placeSubjMenu(); });
+
+  // open = true：教科ボタンの形 → メニューの形。false：その逆。終わったら onDone
+  function morphSubjMenu(open, onDone) {
+    menuAnims.forEach((a) => a.cancel());
+    menuAnims = [];
+    if (motionPreference.matches) return onDone && onDone();
+    const pill = $("#subjPill").getBoundingClientRect();
+    const box = subjMenu.getBoundingClientRect();
+    const r = parseFloat(getComputedStyle(menuGlass).borderTopRightRadius) || 26;
+    const pr = pill.height / 2;
+    const small = { width: `${pill.width}px`, height: `${pill.height}px`, borderRadius: `${pr}px` };
+    const big = { width: `${box.width}px`, height: `${box.height}px`, borderRadius: `${r}px` };
+    // 中身はガラスの形の内側だけ見せる
+    const clipSmall = `inset(0px 0px ${Math.max(0, box.height - pill.height)}px ${Math.max(0, box.width - pill.width)}px round ${pr}px)`;
+    const clipBig = `inset(0px 0px 0px 0px round ${r}px)`;
+    const timing = open
+      ? { duration: 560, easing: "cubic-bezier(.3,1.25,.45,1)" }
+      : { duration: 340, easing: "cubic-bezier(.45,0,.2,1)" };
+    const glass = menuGlass.animate(open ? [small, big] : [big, small], timing);
+    menuAnims = [
+      glass,
+      menuBody.animate(open
+        ? [{ clipPath: clipSmall, opacity: 0 }, { clipPath: clipBig, opacity: 1, offset: 0.55 }, { clipPath: clipBig, opacity: 1 }]
+        : [{ clipPath: clipBig, opacity: 1 }, { clipPath: clipSmall, opacity: 0, offset: 0.6 }, { clipPath: clipSmall, opacity: 0 }], timing),
+    ];
+    glass.onfinish = () => { menuAnims = []; if (onDone) onDone(); };
+  }
+
   function openSubjMenu() {
     renderChrome();
+    subjMenu.classList.toggle("closing", false);
+    placeSubjMenu();
     document.body.classList.add("menu-open");
     syncOverlayAccess();
     $("#subjPill").setAttribute("aria-expanded", "true");
-    $("#subjMenu .on")?.focus({ preventScroll: true });
-    $$("#subjMenu .subj-opt").forEach((b, i) => b.style.setProperty("--i", i));
+    $$(".subj-opt", subjMenu).forEach((b, i) => b.style.setProperty("--i", i));
+    morphSubjMenu(true);
+    $(".on", subjMenu)?.focus({ preventScroll: true });
   }
   function closeSubjMenu() {
     if (!subjMenuOpen()) return;
-    document.body.classList.remove("menu-open");
+    // 縮んで教科ボタンに戻るあいだは見せておく
+    subjMenu.classList.toggle("closing", true);
+    document.body.classList.toggle("menu-open", false);
     syncOverlayAccess();
     $("#subjPill").focus({ preventScroll: true });
     $("#subjPill").setAttribute("aria-expanded", "false");
+    morphSubjMenu(false, () => subjMenu.classList.toggle("closing", false));
   }
   // サイドバーの教科プルダウン（開くと下に選択肢が出る）
   function toggleDrawerSubj(open = !$("#drawerSubjWrap").classList.contains("open")) {
@@ -655,29 +788,30 @@
     return h;
   };
 
-  const starBtn = (word, on) =>
-    `<button class="star ${on ? "on" : ""}" data-star="${esc(word)}" aria-label="チェック（苦手に入る）" aria-pressed="${on}">${icon("checkc")}</button>`;
+  // 苦手に入れる印（旗）。「苦手」の画面と同じ旗のアイコンにそろえる
+  const starBtn = (key, on) =>
+    `<button class="star ${on ? "on" : ""}" data-star="${esc(key)}" aria-label="チェック（苦手に入る）" aria-pressed="${on}">${icon("flag")}</button>`;
 
-  // 一覧の左端：真ん中の球が今の状態（直近の判定）、上が正解の回数、下が不正解の回数
+  // 一覧の行：左の球が今の状態（直近の判定）、右に正解（○）と不正解（×）の回数
+  const ball = (p) => `<i class="ball ${STATUS_CLASS[p.s || 0]}" role="img" aria-label="${STATUS_LABEL[p.s || 0]}"></i>`;
   const tally = (p) => {
-    const ok = p.ok || 0, ng = p.ng || 0, s = p.s || 0;
-    const label = ok + ng ? `${STATUS_LABEL[s]}・正解${ok}回・不正解${ng}回` : STATUS_LABEL[s];
-    return `<span class="tally${ok + ng ? "" : " none"}" role="img" aria-label="${label}">
-      <b class="t-ok${ok ? "" : " zero"}">${ok}</b><i class="ball ${STATUS_CLASS[s]}"></i><b class="t-ng${ng ? "" : " zero"}">${ng}</b>
-    </span>`;
+    const ok = p.ok || 0, ng = p.ng || 0;
+    if (!ok && !ng) return "";
+    return `<span class="tally" role="img" aria-label="正解${ok}回・不正解${ng}回"><b class="t-ok">○${ok}</b><b class="t-ng${ng ? "" : " zero"}">×${ng}</b></span>`;
   };
 
   const wordRow = (w) => {
-    const p = prog(w.word);
-    return `<div class="word-row glass">
-      <button class="word-main press" data-word="${esc(w.word)}">
-        ${tally(p)}
+    const p = prog(w.key);
+    return `<div class="word-row surface">
+      <button class="word-main press" data-word="${esc(w.key)}">
+        ${ball(p)}
         <span class="grow">
           <span class="w">${w.no !== null ? `<span class="num">${esc(noLabel(w))}</span>` : ""}${esc(w.word)} <span class="r">${esc(w.reading)}</span></span>
           <span class="m">${esc(w.meaning)}</span>
         </span>
+        ${tally(p)}
       </button>
-      ${starBtn(w.word, p.star)}
+      ${starBtn(w.key, p.star)}
     </div>`;
   };
 
@@ -688,9 +822,9 @@
       const star = e.target.closest("[data-star]");
       if (star) {
         e.stopPropagation();
-        const word = star.dataset.star;
-        const on = !prog(word).star;
-        setProg(word, { star: on });
+        const key = star.dataset.star;
+        const on = !prog(key).star;
+        setProg(key, { star: on });
         star.classList.toggle("on", on);
         star.setAttribute("aria-pressed", String(on));
         if (on) popStar(star);
@@ -712,13 +846,14 @@
 
   let sheetOpener = null;
   function openWordSheet(row, onChange) {
-    const word = row.dataset.word;
-    const w = BY_WORD.get(word);
+    const key = row.dataset.word;
+    const w = BY_KEY.get(key);
     if (!w) return;
     sheetOpener = row;
+    sheet.setAttribute("aria-label", `${L.noun}の詳細`);
     const render = () => {
       const scroll = sheetOpen() ? $(".sheet-body", sheet).scrollTop : 0;
-      const p = prog(word);
+      const p = prog(key);
       const n = (p.ok || 0) + (p.ng || 0);
       sheet.innerHTML = `
         <div class="grab-zone" aria-hidden="true"><div class="grabber"></div></div>
@@ -737,7 +872,7 @@
         ${p.h ? `<div class="hist-row"><span>直近の結果</span>${histDots(p.h)}</div>` : ""}
         <div class="status-seg">${STATUS_LABEL.map((l, i) => `<button data-s="${i}" class="${(p.s || 0) === i ? "on" : ""}">${l}</button>`).join("")}</div>
         <div class="btn-row">
-          <button class="btn small glass press" data-act="star"><span>${icon("checkc")}${p.star ? "チェックを外す" : "チェックをつける"}</span></button>
+          <button class="btn small glass press" data-act="star"><span>${icon("flag")}${p.star ? "チェックを外す" : "チェックをつける"}</span></button>
           <button class="btn small glass press" data-act="close"><span>閉じる</span></button>
         </div>
         </div>`;
@@ -747,7 +882,7 @@
     sheet.onclick = (e) => {
       const s = e.target.closest("[data-s]");
       if (s) {
-        setProg(word, { s: Number(s.dataset.s), streak: 0 });
+        setProg(key, { s: Number(s.dataset.s), streak: 0 });
         render();
         $(`[data-s="${s.dataset.s}"]`, sheet).focus({ preventScroll: true });
         onChange && onChange();
@@ -756,7 +891,7 @@
       const act = e.target.closest("[data-act]");
       if (!act) return;
       if (act.dataset.act === "star") {
-        setProg(word, { star: !prog(word).star });
+        setProg(key, { star: !prog(key).star });
         render();
         $("[data-act=star]", sheet).focus({ preventScroll: true });
         onChange && onChange();
@@ -825,7 +960,7 @@
 
   // 中身が無いときの案内（アイコン・見出し・説明）
   const emptyCard = (ico, title, text, extra = "") => `
-    <div class="glass result">
+    <div class="surface result">
       <div class="badge-ico">${icon(ico)}</div>
       <div class="msg">${title}</div>
       <p class="note">${text}</p>
@@ -855,7 +990,9 @@
     else units[SID] = arr;
     store.settings.units = units;
     save();
+    // 範囲が変わったので、作ってあったカードの束は使わない
     deck = null;
+    saveStudy();
   }
   const unitOn = (c) => { const u = unitSel(); return !u || u.includes(c); };
   const rangeWords = () => {
@@ -959,11 +1096,11 @@
   // ---------- 教科の切り替え ----------
   function switchSubject(id, x = innerWidth / 2, y = 90) {
     if (!subjectById(id) || id === SID) return;
+    saveStudy(); // 今の教科の途中のカード・クイズを残しておく
     useSubject(id);
     store.settings.subject = SID;
     save();
-    deck = null;
-    quiz = null;
+    restoreStudy(); // 切り替えた先の教科に途中のものがあれば、続きから出せるようにする
     cardOpts.stage = "setup";
     listOpts.cat = "all";
     themeWave(x, y);
@@ -978,11 +1115,12 @@
   let pendingData = false;
   function applyNewData() {
     pendingData = false;
+    saveStudy();
     loadSubjects();
     applyTests();
     useSubject(store.settings.subject || SID);
-    deck = null;
-    quiz = null;
+    // 途中のカード・クイズは、残っている問題で続ける
+    restoreStudy();
     cardOpts.stage = "setup";
     listOpts.cat = "all";
     renderChrome();
@@ -1002,6 +1140,8 @@
     setTimeout(resetWindowScroll, 450);
   }
   window.addEventListener("scroll", resetWindowScroll, { passive: true });
+  // 中身が上のバーの下に入ったら、画面の上端をぼかして薄める（iOS 26 の scroll edge effect）
+  scroller.addEventListener("scroll", () => document.body.classList.toggle("scrolled", scroller.scrollTop > 4), { passive: true });
   document.addEventListener("focusout", (e) => {
     if (e.target.matches && e.target.matches("input, textarea")) resyncViewport();
   });
@@ -1033,19 +1173,25 @@
       <div class="deck-leaf front">${front || '<span class="deck-glyph">答</span>'}</div></div>`;
   }
 
-  function homeMetrics(sm, streak = sm.streak) {
-    const metric = (ico, label, key, value, unit) => `<div class="kpi glass">
+  // ホームの数字。「今日の解答」「正答率」は今の教科、「連続学習」は全教科の分（scope で明記する）
+  function homeMetrics(sm, streak = sm.streak, streakScope = "") {
+    const metric = (ico, label, key, value, unit, scope = "") => `<div class="kpi surface">
       ${icon(ico)}<small>${label}</small>
-      <b>${value === null ? "–" : `<span data-k="${key}" data-count="${value}">${value}</span><em>${unit}</em>`}</b></div>`;
+      <b>${value === null ? "–" : `<span data-k="${key}" data-count="${value}">${value}</span><em>${unit}</em>`}${scope ? `<em class="kpi-scope">${scope}</em>` : ""}</b></div>`;
     return `<div class="kpis stagger">
       ${metric("calendar", "今日の解答", "tn", sm.tn, "問")}
-      ${metric("flame", "連続学習", "streak", streak, "日")}
+      ${metric("flame", "連続学習", "streak", streak, "日", streakScope)}
       ${metric("target", "正答率", "rate", sm.n ? rate(sm.ok, sm.n) : null, "%")}
     </div>`;
   }
 
   function recordLink() {
-    return `<button class="link-row glass press" data-go="records"><span class="tile-ico sm">${icon("chart")}</span><span class="grow"><b>記録を見る</b><small>解答の履歴・正答率・連続学習</small></span>${icon("chevR", "chev")}</button>`;
+    return `<button class="link-row surface press" data-go="records"><span class="tile-ico sm">${icon("chart")}</span><span class="grow"><b>記録を見る</b><small>解答の履歴・正答率・連続学習</small></span>${icon("chevR", "chev")}</button>`;
+  }
+
+  // 今日の復習（前に覚えた問題で、復習の時期が来たもの）
+  function reviewLink(n) {
+    return `<button class="link-row surface press review-row" data-review><span class="tile-ico sm">${icon("refresh")}</span><span class="grow"><b>今日の復習 <span class="review-n">${n}${L.unit}</span></b><small>前に覚えた${L.noun}を、忘れる前にもう一度</small></span>${icon("chevR", "chev")}</button>`;
   }
 
   VIEWS.home = () => {
@@ -1054,12 +1200,13 @@
       const t = e.target.closest("[data-go]");
       if (t) return go(t.dataset.go);
       const c2 = e.target.closest("[data-cat-go]");
-      if (c2) { setUnitSel([c2.dataset.catGo]); go("cards", { setup: true }); }
+      if (c2) { setUnitSel([c2.dataset.catGo]); go("cards", { setup: true }); return; }
+      if (e.target.closest("[data-review]")) go("cards", { words: dueWords(), label: "復習" });
     };
 
     if (!DATA.hasData() || !SUBJECTS.length) {
       view.innerHTML = `${homeHeading()}
-        <section class="hero glass cover welcome">
+        <section class="hero surface cover welcome">
           <div class="cover-copy">
             <h3 class="hero-greet">一問一答を、<br>はじめよう。</h3>
             <p>問題データを接続すると、暗記カードと<br class="wide-break">クイズで学習を始められます。</p>
@@ -1093,24 +1240,25 @@
     const c = counts(rw);
     const total = rw.length || 1;
     const pct = Math.round((c[MASTERED] / total) * 100);
-    const R = 48, L = 2 * Math.PI * R;
-    const startOffset = oldBar ? getComputedStyle(oldBar).strokeDashoffset || L : L;
+    const R = 48, C = 2 * Math.PI * R; // 円の周の長さ
+    const startOffset = oldBar ? getComputedStyle(oldBar).strokeDashoffset || C : C;
     const h = new Date().getHours();
     const greet = h < 5 ? "夜更かしの<br>ひと勉強" : h < 11 ? "おはよう。<br>朝の1セット" : h < 17 ? "すきま時間に<br>コツコツと" : "今日の仕上げに<br>もう一歩";
-    const weak = WORDS.filter((w) => isWeak(w.word)).length;
+    const weak = WORDS.filter((w) => isWeak(w.key)).length;
+    const due = dueWords().length;
     const sm = summary(SID);
     const streak = summary().streak;
     const tile = (go, ico, name, desc) =>
-      `<button class="tile glass press" data-go="${go}"><span class="tile-ico">${icon(ico)}</span><span><div class="tile-name">${name}</div><div class="tile-desc">${desc}</div></span></button>`;
+      `<button class="tile surface press" data-go="${go}"><span class="tile-ico">${icon(ico)}</span><span><div class="tile-name">${name}</div><div class="tile-desc">${desc}</div></span></button>`;
     const num = (k, v) => `<span data-k="${k}" data-count="${v}">${v}</span>`;
 
     box.innerHTML = `
-      <section class="hero glass cover">
+      <section class="hero surface cover">
         ${glassDeck(`<div class="ring">
           <svg viewBox="0 0 112 112">
             <defs><linearGradient id="ringGrad" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="var(--accent)"/><stop offset="1" stop-color="var(--accent-2)"/></linearGradient></defs>
             <circle class="track" cx="56" cy="56" r="${R}" fill="none" stroke-width="10"/>
-            <circle class="arc" cx="56" cy="56" r="${R}" fill="none" stroke-width="10" stroke-linecap="round" stroke-dasharray="${L} ${L * 2}" style="stroke-dashoffset:${startOffset}"/>
+            <circle class="arc" cx="56" cy="56" r="${R}" fill="none" stroke-width="10" stroke-linecap="round" stroke-dasharray="${C} ${C * 2}" style="stroke-dashoffset:${startOffset}"/>
           </svg>
           <div class="ring-label"><div><b>${num("pct", pct)}<span style="font-size:15px">%</span></b><small>習得率</small></div></div>
         </div>`)}
@@ -1125,14 +1273,15 @@
         </div>
       </section>
 
-      ${homeMetrics(sm, streak)}
+      ${homeMetrics(sm, streak, "全教科")}
+      ${due ? reviewLink(due) : ""}
 
       <div class="section-title">学習する</div>
       <div class="tiles stagger">
-        ${tile("cards", "cards", "暗記カード", `${rw.length}語をめくる`)}
+        ${tile("cards", "cards", "暗記カード", `${rw.length}枚をめくる`)}
         ${tile("quiz", "quiz", "4択クイズ", `${Math.min(store.settings.quizCount, rw.length)}問でチェック`)}
-        ${tile("list", "list", "一覧", `${WORDS.length}語を検索`)}
-        ${tile("weak", "flag", "苦手", `${weak}語を復習`)}
+        ${tile("list", "list", "一覧", `${WORDS.length}${L.unit}を検索`)}
+        ${tile("weak", "flag", "苦手", `${weak}${L.unit}を復習`)}
       </div>
       ${recordLink()}
 
@@ -1141,7 +1290,7 @@
         ${CATEGORIES.map((cat) => {
           const ws = WORDS.filter((w) => w.category === cat);
           const m = counts(ws)[MASTERED];
-          return `<button class="cat-item glass press ${unitOn(cat) ? "" : "off"}" data-cat-go="${esc(cat)}">
+          return `<button class="cat-item surface press ${unitOn(cat) ? "" : "off"}" data-cat-go="${esc(cat)}">
             <div class="grow">
               <div class="row-top"><span class="cat-name">${esc(cat)}</span><span class="cat-count">${m} / ${ws.length}</span></div>
               <div class="mini-bar"><i class="grow-x" style="width:${(m / ws.length) * 100}%"></i></div>
@@ -1158,7 +1307,7 @@
       slideEls([$(".hero-stats", box)], dir);
     }
     const bar = $(".ring .arc", box);
-    const setRing = () => { bar.style.strokeDashoffset = String(L * (1 - c[MASTERED] / total)); };
+    const setRing = () => { bar.style.strokeDashoffset = String(C * (1 - c[MASTERED] / total)); };
     if (motionPreference.matches) setRing();
     else requestAnimationFrame(() => requestAnimationFrame(setRing));
   }
@@ -1168,26 +1317,37 @@
   const cardOpts = { stage: "setup" };
   let deck = null;
 
+  // 表に出す面は教科ごとに覚えておく。一問一答の教科は、ふだんは問題文を表にする
+  const cardMode = () => store.settings.cardModes?.[SID] || (SUBJ?.kind === "qa" ? "m2w" : store.settings.cardMode || "w2m");
+  function setCardMode(mode) {
+    store.settings.cardModes = Object.assign({}, store.settings.cardModes, { [SID]: mode });
+    save();
+  }
+
   // 出すカード（学習状況で絞り込む）
   const CARD_FILTERS = [
     ["all", "すべて", () => true],
     ["new", "未学習", (p) => (p.s || NEW) === NEW],
     ["unmastered", "未習得", (p) => p.s !== MASTERED],
     ["missed", "ミスした", (p) => p.ng > 0 && p.s !== MASTERED],
+    ["review", "復習", (p) => isDue(p)],
     ["mastered", "覚えた", (p) => p.s === MASTERED],
     ["star", "チェック", (p) => !!p.star],
   ];
   const cardFilterFn = (key) => (CARD_FILTERS.find(([k]) => k === key) || CARD_FILTERS[0])[2];
-  const setupWords = () => rangeWords().filter((w) => cardFilterFn(store.settings.cardFilter)(prog(w.word)));
+  const setupWords = () => rangeWords().filter((w) => cardFilterFn(store.settings.cardFilter)(prog(w.key)));
 
-  function buildDeck(words) {
+  // words を渡すと、範囲の画面を通さない束（苦手・復習など。label がその名前）
+  function buildDeck(words, label = "") {
     let ws = words || setupWords();
     if (store.settings.cardShuffle !== false) ws = shuffle(ws);
-    deck = { list: ws, i: 0, known: 0, unknown: 0, missed: [], hist: [], custom: !!words, lastAnswerAt: -Infinity };
+    deck = { list: ws, i: 0, known: 0, unknown: 0, missed: [], hist: [], custom: !!words, label, lastAnswerAt: -Infinity };
   }
+  // 途中まで進めた束があれば「続きから」を出す
+  const canResume = () => !!deck && deck.i < deck.list.length && (deck.i > 0 || deck.custom);
 
   VIEWS.cards = (params = {}) => {
-    if (params.words) { buildDeck(params.words); cardOpts.stage = "study"; }
+    if (params.words) { buildDeck(params.words, params.label || "苦手"); cardOpts.stage = "study"; }
     else if (params.setup || !deck) cardOpts.stage = "setup";
     renderCards();
   };
@@ -1196,17 +1356,18 @@
 
   // ----- 範囲を決める画面 -----
   function renderCardSetup() {
-    badgeEl.textContent = "";
+    setBadge("");
     const st = store.settings;
     const rw = rangeWords();
     const n = setupWords().length;
     const allOn = !unitSel();
+    const mode = cardMode();
     view.innerHTML = `
       <div class="setup-head">
         <div class="section-title">単元</div>
         <button class="text-btn press" data-units="${allOn ? "none" : "all"}">${allOn ? "すべて外す" : "すべて選ぶ"}</button>
       </div>
-      <div class="glass unit-list">
+      <div class="surface unit-list">
         ${CATEGORIES.map((cat) => {
           const ws = WORDS.filter((w) => w.category === cat);
           const m = counts(ws)[MASTERED];
@@ -1223,14 +1384,14 @@
 
       <div class="section-title">出すカード</div>
       <div class="seg">${CARD_FILTERS.map(([k, label, fn]) => {
-        const c = rw.filter((w) => fn(prog(w.word))).length;
-        return `<button class="chip glass press ${st.cardFilter === k ? "on" : ""}" data-filter="${k}"><span>${k === "star" ? icon("checkc") : ""}${label} <span class="chip-n">${c}</span></span></button>`;
+        const c = rw.filter((w) => fn(prog(w.key))).length;
+        return `<button class="chip glass press ${st.cardFilter === k ? "on" : ""}" data-filter="${k}"><span>${k === "star" ? icon("flag") : ""}${label} <span class="chip-n">${c}</span></span></button>`;
       }).join("")}</div>
 
       <div class="setup-grid">
         <div>
           <div class="section-title">表に出す面</div>
-          <div class="seg-ctl">${[["w2m", "語"], ["m2w", "意味"]].map(([v, l]) => `<button class="${st.cardMode === v ? "on" : ""}" data-mode-card="${v}">${l}</button>`).join("")}</div>
+          <div class="seg-ctl">${[["w2m", L.term], ["m2w", L.def]].map(([v, l]) => `<button class="${mode === v ? "on" : ""}" data-mode-card="${v}">${l}</button>`).join("")}</div>
         </div>
         <div>
           <div class="section-title">順番</div>
@@ -1240,7 +1401,7 @@
 
       <div class="start-bar">
         <button class="btn primary block press" data-act="start" ${n ? "" : "disabled"}><span>${icon("cards")}${n ? `${n}枚で始める` : "該当するカードがありません"}</span></button>
-        ${deck && !deck.custom && deck.i > 0 && deck.i < deck.list.length ? `<button class="btn glass block press" data-act="resume"><span>続きから（${deck.i + 1} / ${deck.list.length}枚目）</span></button>` : ""}
+        ${canResume() ? resumeButton() : ""}
       </div>`;
     stagger();
 
@@ -1256,16 +1417,27 @@
       const all = e.target.closest("[data-units]");
       if (all) { setUnitSel(all.dataset.units === "all" ? null : []); return syncCardSetup(); }
       const f = e.target.closest("[data-filter]");
-      if (f) { st.cardFilter = f.dataset.filter; save(); deck = null; return syncCardSetup(); }
+      if (f) { st.cardFilter = f.dataset.filter; save(); dropDeck(); return syncCardSetup(); }
       const md = e.target.closest("[data-mode-card]");
-      if (md) { st.cardMode = md.dataset.modeCard; save(); return syncCardSetup(); }
+      if (md) { setCardMode(md.dataset.modeCard); return syncCardSetup(); }
       const od = e.target.closest("[data-order]");
-      if (od) { st.cardShuffle = od.dataset.order === "1"; save(); deck = null; return syncCardSetup(); }
+      if (od) { st.cardShuffle = od.dataset.order === "1"; save(); dropDeck(); return syncCardSetup(); }
       const act = e.target.closest("[data-act]");
       if (!act) return;
-      if (act.dataset.act === "start") { buildDeck(); cardOpts.stage = "study"; enterAnim(); renderCardStudy(); }
-      else if (act.dataset.act === "resume") { cardOpts.stage = "study"; enterAnim(); renderCardStudy(); }
+      if (act.dataset.act === "start") buildDeck();
+      else if (act.dataset.act !== "resume") return;
+      cardOpts.stage = "study";
+      enterAnim();
+      renderCardStudy();
     };
+  }
+
+  const resumeButton = () =>
+    `<button class="btn glass block press" data-act="resume"><span>続きから（${deck.custom ? `${esc(deck.label)} ` : ""}${deck.i + 1} / ${deck.list.length}枚目）</span></button>`;
+
+  // 範囲に関わる設定を変えたら、作ってあった束（苦手・復習の束は残す）は使わない
+  function dropDeck() {
+    if (deck && !deck.custom) { deck = null; saveStudy(); }
   }
 
   // 範囲を決める画面を、今の設定に合わせてその場で書き換える
@@ -1285,9 +1457,9 @@
       const k = b.dataset.filter;
       b.classList.toggle("on", st.cardFilter === k);
       const cn = $(".chip-n", b);
-      if (cn) cn.textContent = rw.filter((w) => cardFilterFn(k)(prog(w.word))).length;
+      if (cn) cn.textContent = rw.filter((w) => cardFilterFn(k)(prog(w.key))).length;
     });
-    $$("[data-mode-card]", view).forEach((b) => b.classList.toggle("on", st.cardMode === b.dataset.modeCard));
+    $$("[data-mode-card]", view).forEach((b) => b.classList.toggle("on", cardMode() === b.dataset.modeCard));
     $$("[data-order]", view).forEach((b) => b.classList.toggle("on", (st.cardShuffle !== false ? "1" : "0") === b.dataset.order));
     const start = $("[data-act=start]", view);
     if (start) {
@@ -1295,32 +1467,33 @@
       start.innerHTML = `<span>${icon("cards")}${n ? `${n}枚で始める` : "該当するカードがありません"}</span>`;
     }
     const resume = $("[data-act=resume]", view);
-    if (resume && !(deck && !deck.custom && deck.i > 0 && deck.i < deck.list.length)) resume.remove();
+    if (resume && !canResume()) resume.remove();
   }
 
   // ----- めくる画面 -----
   function renderCardStudy() {
     scroller.scrollTop = 0;
+    saveStudy();
     const total = deck.list.length;
     const head = `
       <div class="study-bar">
-        <button class="chip glass press range-chip" data-act="setup"><span>${icon("sliders")}${deck.custom ? `苦手 ${total}枚` : esc(rangeLabel())}</span></button>
+        <button class="chip glass press range-chip" data-act="setup"><span>${icon("sliders")}${deck.custom ? `${esc(deck.label)} ${total}枚` : esc(rangeLabel())}</span></button>
         <button class="icon-chip glass press" data-act="undo" aria-label="1枚戻る" ${deck.hist.length ? "" : "disabled"}>${icon("undo")}</button>
         <button class="icon-chip glass press" data-dir aria-label="表と裏を入れ替える">${icon("swap")}</button>
       </div>`;
 
     if (!total) {
-      badgeEl.textContent = "";
+      setBadge("");
       view.innerHTML = `${head}${emptyCard("sparkle", "該当するカードがありません", "範囲を変えてみてください。", `<button class="btn primary block press" data-act="setup"><span>範囲を変える</span></button>`)}`;
       bindCardStudy();
       return;
     }
 
     if (deck.i >= total) {
-      badgeEl.textContent = "";
+      setBadge("");
       enterAnim();
       view.innerHTML = `${head}
-        <div class="glass result">
+        <div class="surface result">
           <div class="badge-ico shine">${icon("trophy")}</div>
           <div class="msg">${total}枚 完了！</div>
           <p class="note">覚えた ${deck.known} ・ まだ ${deck.unknown}</p>
@@ -1337,7 +1510,7 @@
     }
 
     const w = deck.list[deck.i];
-    badgeEl.textContent = `${deck.i + 1} / ${total}`;
+    setBadge(`${deck.i + 1} / ${total}`);
     view.innerHTML = `${head}
       <div class="progress-line"><i style="width:${(deck.i / total) * 100}%"></i></div>
       <div class="flip-scene">
@@ -1347,32 +1520,33 @@
         <button class="btn glass press tint-bad" data-ans="0"><span>${icon("x")}まだ</span></button>
         <button class="btn glass press tint-good" data-ans="1"><span>${icon("check")}覚えた</span></button>
       </div>
-      <div class="study-tally"><span><i class="dot c-mastered"></i>覚えた <b id="tallyK">${deck.known}</b></span><span><i class="dot c-learning"></i>まだ <b id="tallyU">${deck.unknown}</b></span></div>`;
+      <div class="study-tally"><span><i class="dot c-mastered"></i>覚えた <b id="tallyK">${deck.known}</b></span><span><i class="dot c-learning"></i>まだ <b id="tallyU">${deck.unknown}</b></span></div>
+      <p class="swipe-note">カードを右へ払うと「覚えた」、左へ払うと「まだ」</p>`;
     bindCardStudy();
     requestAnimationFrame(preloadNext);
   }
 
   // カード右上のチェック（苦手リストに入る印）
   const cardCheck = (w) => {
-    const on = !!prog(w.word).star;
-    return `<button class="card-check ${on ? "on" : ""}" data-check="${esc(w.word)}" aria-label="チェック" aria-pressed="${on}">${icon("checkc")}</button>`;
+    const on = !!prog(w.key).star;
+    return `<button class="card-check ${on ? "on" : ""}" data-check="${esc(w.key)}" aria-label="チェック（苦手に入る）" aria-pressed="${on}">${icon("flag")}</button>`;
   };
 
   function cardFace(w, back, enter = "") {
-    const s = statusOf(w.word);
+    const s = statusOf(w.key);
     const tag = `<span class="tag"><i class="dot ${STATUS_CLASS[s]}"></i>${w.no !== null ? `${esc(noLabel(w))} ・ ` : ""}${esc(w.category)}</span>`;
     if (!back) {
-      return `<div class="face glass press ${enter}" data-flip>
+      return `<div class="face surface press ${enter}" data-flip>
         ${tag}${cardCheck(w)}
-        ${store.settings.cardMode === "m2w"
+        ${cardMode() === "m2w"
           ? `<div class="front-meaning">${esc(w.meaning)}</div>
-        <div class="tap-hint">タップで語を表示</div>`
+        <div class="tap-hint">タップで${L.term}を表示</div>`
           : `<div class="big-word fit" style="${fitLen(w)}">${esc(w.word)}</div>
-        <div class="tap-hint">タップで意味を表示</div>`}
+        <div class="tap-hint">タップで${L.def}を表示</div>`}
       </div>`;
     }
     // 長い裏面は中の箱だけをスクロールする（カードごと動かすと、縁の光とチェックがずれて線が残る）
-    return `<div class="face back glass press is-hidden" data-flip>
+    return `<div class="face back surface press is-hidden" data-flip>
       ${tag}${cardCheck(w)}
       <div class="back-scroll">
         <div class="back-word fit" style="${fitLen(w)}">${esc(w.word)}</div>
@@ -1410,8 +1584,9 @@
     };
   }
 
-  // 次のカード（opacity をほぼ 0 にして下に置いておく）。ガラスの描画を先に済ませておくため
-  const flipHtml = (w, cls, enter = "") => `<div class="flip ${cls}"${cls ? " inert" : ' id="flip"'}>${cardFace(w, false, enter)}${cardFace(w, true)}</div>`;
+  // 次のカード（opacity をほぼ 0 にして下に置いておく）。描画を先に済ませておくため。
+  // 払ったときの「覚えた」「まだ」の札もカードと一緒に動く
+  const flipHtml = (w, cls, enter = "") => `<div class="flip ${cls}"${cls ? " inert" : ' id="flip"'}>${cardFace(w, false, enter)}${cardFace(w, true)}<span class="swipe-tag ok" aria-hidden="true">覚えた</span><span class="swipe-tag ng" aria-hidden="true">まだ</span></div>`;
 
   function preloadNext() {
     const scene = $(".flip-scene", view);
@@ -1421,32 +1596,34 @@
     scene.insertAdjacentHTML("afterbegin", flipHtml(next, "queued"));
   }
 
-  // 同じボタンの素早い2度押し（ダブルタップ）で2枚まとめて判定しないように、直後の押下は無視する
-  function answerCard(known, btn) {
+  // 同じボタンの素早い2度押し（ダブルタップ）で2枚まとめて判定しないように、直後の押下は無視する。
+  // from：指で払ったときの、離した瞬間のカードの位置（そこから飛んでいく）
+  function answerCard(known, btn, from) {
     const flip = $("#flip");
     if (!flip) return;
     const now = performance.now();
     if (now - deck.lastAnswerAt < 200) return;
     deck.lastAnswerAt = now;
     const w = deck.list[deck.i];
-    const p = prog(w.word);
+    const p = prog(w.key);
     // 「1枚戻る」で元に戻せるように、記録する前の状態をとっておく
-    const prev = progMap()[w.word];
+    const prev = progMap()[w.key];
     const evicted = store.log.length === MAX_LOG ? store.log[0] : null;
     let entry;
     if (known) {
-      entry = logAnswer(w.word, true, "c", { s: MASTERED, ok: (p.ok || 0) + 1 });
+      entry = logAnswer(w.key, true, "c", { s: MASTERED, ok: (p.ok || 0) + 1 });
       deck.known++;
       burst(btn, 10);
     } else {
-      entry = logAnswer(w.word, false, "c", { s: LEARNING, ng: (p.ng || 0) + 1, streak: 0 });
+      entry = logAnswer(w.key, false, "c", { s: LEARNING, ng: (p.ng || 0) + 1, streak: 0 });
       deck.unknown++;
       deck.missed.push(w);
     }
 
-    deck.hist.push({ i: deck.i, word: w.word, prev, known, entry, evicted, firstRetained: store.log[0] });
+    deck.hist.push({ i: deck.i, key: w.key, prev, known, entry, evicted, firstRetained: store.log[0] });
     deck.i++;
     if (deck.i === deck.list.length) return renderCardStudy();
+    saveStudy();
 
     flip.removeAttribute("id");
     flip.classList.add("leaving");
@@ -1454,10 +1631,12 @@
     flip.getAnimations().forEach(animation => animation.cancel());
     if (!motionPreference.matches) {
       const dir = known ? 1 : -1;
+      const start = from ? `translateX(${from.x}px) rotate(${from.r}deg)` : "translateX(0) rotate(0deg)";
+      flip.style.transform = "";
       flip.animate([
-        { transform: "translateX(0) rotate(0deg)", opacity: 1 },
+        { transform: start, opacity: 1 },
         { transform: `translateX(${dir * 110}%) rotate(${dir * 9}deg)`, opacity: 0 },
-      ], { duration: 270, easing: "cubic-bezier(.24,.72,.34,1)" }).onfinish = () => flip.remove();
+      ], { duration: from ? 220 : 270, easing: "cubic-bezier(.24,.72,.34,1)" }).onfinish = () => flip.remove();
     }
 
     // 2) 用意しておいた次のカードを同じ瞬間に前へ出す
@@ -1470,7 +1649,7 @@
       flip.insertAdjacentHTML("beforebegin", flipHtml(deck.list[deck.i], "", "next"));
     }
     if (motionPreference.matches) flip.remove();
-    badgeEl.textContent = `${deck.i + 1} / ${deck.list.length}`;
+    setBadge(`${deck.i + 1} / ${deck.list.length}`);
     const bar = $(".progress-line i", view);
     if (bar) bar.style.width = `${(deck.i / deck.list.length) * 100}%`;
     const tk = $("#tallyK"), tu = $("#tallyU");
@@ -1488,14 +1667,14 @@
     const h = deck?.hist.at(-1);
     if (!h) return;
     const index = store.log.lastIndexOf(h.entry);
-    const newerAnswer = store.log.slice(index + 1).some(e => e.s === SID && e.w === h.word);
-    if (index < 0 || newerAnswer || statusOf(h.word) !== (h.known ? MASTERED : LEARNING)) {
+    const newerAnswer = store.log.slice(index + 1).some(e => e.s === SID && e.w === h.key);
+    if (index < 0 || newerAnswer || statusOf(h.key) !== (h.known ? MASTERED : LEARNING)) {
       return toast("その後に学習記録が変わったため、この判定は取り消せません");
     }
     deck.hist.pop();
-    const star = !!prog(h.word).star;
-    if (h.prev || star) progMap()[h.word] = { ...h.prev, star };
-    else delete progMap()[h.word];
+    const star = !!prog(h.key).star;
+    if (h.prev || star) progMap()[h.key] = { ...h.prev, star };
+    else delete progMap()[h.key];
     store.log.splice(index, 1);
     if (h.evicted && h.firstRetained === store.log[0]) store.log.unshift(h.evicted);
     save();
@@ -1508,11 +1687,11 @@
     if (face && !motionPreference.matches) face.animate([{ transform: `translateX(${h.known ? 40 : -40}%) rotate(${h.known ? 6 : -6}deg)`, opacity: 0 }, { transform: "none", opacity: 1 }], { duration: 380, easing: "cubic-bezier(.2,.8,.3,1)" });
   }
 
-  function toggleCheck(word) {
-    const on = !prog(word).star;
-    setProg(word, { star: on });
+  function toggleCheck(key) {
+    const on = !prog(key).star;
+    setProg(key, { star: on });
     $$(`[data-check]`, view).forEach((b) => {
-      if (b.dataset.check !== word) return;
+      if (b.dataset.check !== key) return;
       b.classList.toggle("on", on);
       b.setAttribute("aria-pressed", String(on));
     });
@@ -1521,29 +1700,98 @@
     toast(on ? "チェックをつけました（苦手に入ります）" : "チェックを外しました");
   }
 
+  // 払った直後のクリック（指を離したときに出る）でカードがめくれないようにする
+  let swipedAt = -Infinity;
+  // 文字を選んでいる（長押しで「調べる」など）ときは、カードをめくらない
+  const selecting = (el) => {
+    const s = window.getSelection?.();
+    return !!s && !s.isCollapsed && el.contains(s.anchorNode);
+  };
+
   function bindCardStudy() {
     view.onclick = (e) => {
       const chk = e.target.closest("[data-check]");
       if (chk) return toggleCheck(chk.dataset.check);
       if (e.target.closest("[data-dir]")) {
-        store.settings.cardMode = store.settings.cardMode === "m2w" ? "w2m" : "m2w";
-        save();
-        toast(store.settings.cardMode === "m2w" ? "表：意味 → 裏：語" : "表：語 → 裏：意味");
+        setCardMode(cardMode() === "m2w" ? "w2m" : "m2w");
+        toast(cardMode() === "m2w" ? `表：${L.def} → 裏：${L.term}` : `表：${L.term} → 裏：${L.def}`);
         return renderCardStudy();
       }
-      if (e.target.closest("[data-flip]")) return flipCard();
+      const face = e.target.closest("[data-flip]");
+      if (face) {
+        if (performance.now() - swipedAt < 400 || selecting(face)) return;
+        return flipCard();
+      }
       const ans = e.target.closest("[data-ans]");
       if (ans) return answerCard(ans.dataset.ans === "1", ans);
       const act = e.target.closest("[data-act]");
       if (!act) return;
       const a = act.dataset.act;
       if (a === "undo") undoCard();
-      else if (a === "setup") { if (deck.custom) deck = null; cardOpts.stage = "setup"; enterAnim(); renderCardSetup(); }
-      else if (a === "again") { deck.custom ? buildDeck(deck.list) : buildDeck(); renderCardStudy(); }
-      else if (a === "missed") { buildDeck(deck.missed); renderCardStudy(); }
+      else if (a === "setup") { if (deck.custom) deck = null; cardOpts.stage = "setup"; saveStudy(); enterAnim(); renderCardSetup(); }
+      else if (a === "again") { deck.custom ? buildDeck(deck.list, deck.label) : buildDeck(); renderCardStudy(); }
+      else if (a === "missed") { buildDeck(deck.missed, "まだ"); renderCardStudy(); }
       else if (a === "quiz") go("quiz");
     };
   }
+
+  // ----- カードを指で左右に払って判定する（右 = 覚えた、左 = まだ） -----
+  // 縦の動きは裏面のスクロールに任せる。払いきらずに離したら、ばねで元の位置に戻る
+  let swipe = null;
+  view.addEventListener("pointerdown", (e) => {
+    if (current !== "cards" || cardOpts.stage !== "study" || !e.isPrimary || e.button !== 0) return;
+    const flip = e.target.closest("#flip");
+    if (!flip || flip.dataset.busy || e.target.closest("[data-check]")) return;
+    const now = performance.now();
+    swipe = { flip, id: e.pointerId, x0: e.clientX, y0: e.clientY, dx: 0, on: false, px: e.clientX, pt: now, v: 0 };
+  });
+  view.addEventListener("pointermove", (e) => {
+    if (!swipe || e.pointerId !== swipe.id) return;
+    const dx = e.clientX - swipe.x0;
+    const dy = e.clientY - swipe.y0;
+    if (!swipe.on) {
+      if (Math.abs(dx) < 10 && Math.abs(dy) < 10) return;
+      if (Math.abs(dx) <= Math.abs(dy) * 1.2 || !swipe.flip.isConnected) { swipe = null; return; }
+      swipe.on = true;
+      release(false);
+      try { swipe.flip.setPointerCapture(e.pointerId); } catch (_) {}
+      swipe.flip.classList.add("dragging");
+    }
+    const now = performance.now();
+    if (now > swipe.pt) swipe.v = (e.clientX - swipe.px) / (now - swipe.pt);
+    swipe.px = e.clientX;
+    swipe.pt = now;
+    swipe.dx = dx;
+    const w = swipe.flip.offsetWidth || 1;
+    swipe.flip.style.transform = `translateX(${dx}px) rotate(${((dx / w) * 10).toFixed(2)}deg)`;
+    swipe.flip.style.setProperty("--sw", (Math.max(-1, Math.min(1, dx / (w * 0.3)))).toFixed(3));
+  });
+  const endSwipe = (e) => {
+    if (!swipe || e.pointerId !== swipe.id) return;
+    const s = swipe;
+    swipe = null;
+    if (!s.on) return;
+    swipedAt = performance.now();
+    s.flip.classList.remove("dragging");
+    if (!s.flip.isConnected || s.flip.id !== "flip") return;
+    const w = s.flip.offsetWidth || 1;
+    const fling = Math.abs(s.v) > 0.6 && Math.sign(s.v) === Math.sign(s.dx) && Math.abs(s.dx) > 30;
+    if (e.type === "pointerup" && (Math.abs(s.dx) > w * 0.3 || fling)) {
+      const known = s.dx > 0;
+      answerCard(known, $(`[data-ans='${known ? 1 : 0}']`, view), { x: s.dx, r: (s.dx / w) * 10 });
+      return;
+    }
+    // 払いきらなかったら元の位置へ
+    const from = s.flip.style.transform;
+    s.flip.style.transform = "";
+    s.flip.style.removeProperty("--sw");
+    if (from && !motionPreference.matches) {
+      s.flip.animate([{ transform: from }, { transform: "none" }], { duration: 460, easing: "cubic-bezier(.3,1.35,.5,1)" });
+    }
+  };
+  view.addEventListener("pointerup", endSwipe);
+  view.addEventListener("pointercancel", endSwipe);
+  view.addEventListener("lostpointercapture", endSwipe);
 
   // パソコンのキーボードでも：スペースでめくる、→ 覚えた、← まだ、Backspace で1枚戻る
   document.addEventListener("keydown", (e) => {
@@ -1562,10 +1810,14 @@
 
   // ---------- クイズ ----------
   let quiz = null;
+  const quizActive = () => !!quiz && quiz.i < quiz.qs.length;
 
   VIEWS.quiz = (params = {}) => {
-    if (params.words) return startQuiz(params.words);
+    if (params.words) return startQuiz(params.words, params.label);
+    // 途中のクイズがあれば続きから（ほかの画面へ行って戻っても消えない）
+    if (quizActive()) return renderQuestion();
     quiz = null;
+    saveStudy();
     renderQuizSetup();
   };
 
@@ -1576,14 +1828,14 @@
     view.innerHTML = `
       <div class="section-title" style="margin-top:4px">出題範囲</div>
       ${unitStrip()}
-      <div class="count-note">${esc(rangeLabel())} ・ ${pool.length}語</div>
+      <div class="count-note">${esc(rangeLabel())} ・ ${pool.length}${L.unit}</div>
       <div class="section-title">問題数</div>
       <div class="seg">${[5, 10, 20, 30].map((n) => `<button class="chip glass press ${st.quizCount === n ? "on" : ""}" data-count-opt="${n}"><span>${n}問</span></button>`).join("")}</div>
       <div class="section-title">形式</div>
-      <div class="seg">${[["mix", "ミックス"], ["w2m", "語 → 意味"], ["m2w", "意味 → 語"]].map(([v, l]) => `<button class="chip glass press ${st.quizMode === v ? "on" : ""}" data-mode="${v}"><span>${l}</span></button>`).join("")}</div>
+      <div class="seg">${[["mix", "ミックス"], ["w2m", `${L.term} → ${L.def}`], ["m2w", `${L.def} → ${L.term}`]].map(([v, l]) => `<button class="chip glass press ${st.quizMode === v ? "on" : ""}" data-mode="${v}"><span>${l}</span></button>`).join("")}</div>
       <div style="height:26px"></div>
       <button class="btn primary block press" data-act="start" ${!pool.length || !hasAlternatives ? "disabled" : ""}><span>スタート（${Math.min(st.quizCount, pool.length)}問）</span></button>
-      ${hasAlternatives ? "" : '<p class="count-note">クイズには意味の異なる語が2つ以上必要です。</p>'}
+      ${hasAlternatives ? "" : `<p class="count-note">${L.needTwo}</p>`}
       <div class="btn-row"><button class="btn glass press" data-act="weak"><span>${icon("flag")}苦手から出題</span></button></div>`;
     initStrips();
 
@@ -1591,7 +1843,7 @@
     const refresh = (dir = 0) => {
       const p = rangeWords();
       const note = $(".count-note", view);
-      note.textContent = `${rangeLabel()} ・ ${p.length}語`;
+      note.textContent = `${rangeLabel()} ・ ${p.length}${L.unit}`;
       const start = $("[data-act=start]", view);
       start.disabled = !p.length || !hasAlternatives;
       $("span", start).textContent = `スタート（${Math.min(st.quizCount, p.length)}問）`;
@@ -1609,22 +1861,24 @@
       if (!act) return;
       if (act.dataset.act === "start") startQuiz(shuffle(rangeWords()).slice(0, st.quizCount));
       else {
-        const weak = WORDS.filter((w) => isWeak(w.word));
-        if (!weak.length) return toast("苦手な語はまだありません");
-        startQuiz(shuffle(weak).slice(0, st.quizCount));
+        const weak = WORDS.filter((w) => isWeak(w.key));
+        if (!weak.length) return toast(`苦手な${L.noun}はまだありません`);
+        startQuiz(shuffle(weak).slice(0, st.quizCount), "苦手");
       }
     };
   }
 
   function makeQuestion(w) {
     const mode = store.settings.quizMode === "mix" ? (Math.random() < 0.5 ? "w2m" : "m2w") : store.settings.quizMode;
+    const labelOf = (x) => (mode === "w2m" ? x.meaning : x.word).trim();
     const pool = WORDS.filter(x => x.meaning.trim() !== w.meaning.trim());
     const same = shuffle(pool.filter(x => x.category === w.category));
     const other = shuffle(pool.filter(x => x.category !== w.category));
     const options = [w];
-    const labels = new Set();
+    // 正解と同じ文の選択肢は出さない（答えが同じ別の問題など）
+    const labels = new Set([labelOf(w)]);
     for (const item of [...same, ...other]) {
-      const label = (mode === "w2m" ? item.meaning : item.word).trim();
+      const label = labelOf(item);
       if (labels.has(label)) continue;
       labels.add(label);
       options.push(item);
@@ -1633,116 +1887,230 @@
     return { w, mode, options: shuffle(options), answered: null };
   }
 
-  function startQuiz(words) {
-    if (!words.length) return toast("出題できる語がありません");
+  // label：範囲の代わりに出す名前（苦手・間違えた問題など）
+  function startQuiz(words, label = "") {
+    if (!words.length) return toast(`出題できる${L.noun}がありません`);
     const qs = words.map(makeQuestion);
     if (qs[0].options.length < 2) {
       renderQuizSetup();
-      return toast("クイズには意味の異なる語が2つ以上必要です");
+      return toast(L.needTwo.replace(/。$/, ""));
     }
-    quiz = { qs, i: 0, score: 0, combo: 0, best: 0, missed: [] };
+    quiz = { qs, i: 0, score: 0, combo: 0, best: 0, missed: [], words, label };
+    saveStudy();
     renderQuestion();
   }
+
+  // 「次へ」を素早く2回押したとき、2回目が次の問題の選択肢に当たって勝手に答えないようにする
+  const isRepeatedTap = (e, previousTap) => !!previousTap && e.detail > 0 && e.timeStamp - previousTap.timeStamp < 320 &&
+    Math.hypot(e.clientX - previousTap.x, e.clientY - previousTap.y) < 16;
 
   function renderQuestion(previousTap) {
     scroller.scrollTop = 0;
     if (quiz.i >= quiz.qs.length) return renderQuizResult();
     const q = quiz.qs[quiz.i];
-    badgeEl.textContent = `Q ${quiz.i + 1} / ${quiz.qs.length}`;
+    setBadge(`Q ${quiz.i + 1} / ${quiz.qs.length}`);
     enterAnim();
     const isW2M = q.mode === "w2m";
     view.innerHTML = `
+      <div class="study-bar">
+        <button class="chip glass press range-chip" data-act="setup" aria-label="クイズをやめて設定に戻る"><span>${icon("sliders")}${esc(quiz.label || rangeLabel())}</span></button>
+      </div>
       <div class="progress-line"><i style="width:${(quiz.i / quiz.qs.length) * 100}%"></i></div>
-      <div class="q-card glass">
+      <div class="q-card surface">
         ${q.w.no !== null ? `<div class="q-no">${esc(noLabel(q.w))}</div>` : ""}
-        <div class="q-kind">${isW2M ? "この語の意味は？" : "この意味を表す語は？"}</div>
+        <div class="q-kind">${isW2M ? L.askDef : L.askTerm}</div>
         ${isW2M ? `<div class="q-word fit" style="${fitLen(q.w)}">${esc(q.w.word)}</div>` : `<div class="q-meaning">${esc(q.w.meaning)}</div>`}
       </div>
       <div class="options stagger">
-        ${q.options.map((o, i) => `<button class="opt glass press ${isW2M ? "" : "serif"}" data-opt="${i}"><span class="no">${i + 1}</span><span>${esc(isW2M ? o.meaning : o.word)}</span></button>`).join("")}
+        ${q.options.map((o, i) => `<button class="opt surface press ${isW2M ? "" : "serif"}" data-opt="${i}"><span class="no">${i + 1}</span><span>${esc(isW2M ? o.meaning : o.word)}</span></button>`).join("")}
       </div>
+      <div class="skip-row"><button class="text-btn press" data-act="skip">${icon("quiz")}わからない</button></div>
       <div id="fb"></div>`;
     stagger(view);
-    // 「次へ」を素早く2回押したとき、2回目が次の問題の選択肢に当たって勝手に答えないようにする
+    // 開き直したときなど、答えたあとの問題はその状態で出す
+    if (q.answered !== null) showAnswer(q);
 
     view.onclick = (e) => {
       const b = e.target.closest("[data-opt]");
-      if (b && q.answered === null) {
-        const repeatedTap = previousTap && e.detail > 0 && e.timeStamp - previousTap.timeStamp < 320 &&
-          Math.hypot(e.clientX - previousTap.x, e.clientY - previousTap.y) < 16;
-        if (!repeatedTap) answerQuiz(Number(b.dataset.opt));
+      if (b) {
+        if (q.answered === null && !isRepeatedTap(e, previousTap)) answerQuiz(Number(b.dataset.opt));
+        return;
       }
-      if (e.target.closest("[data-act=next]")) {
+      const act = e.target.closest("[data-act]");
+      if (!act) return;
+      const a = act.dataset.act;
+      if (a === "skip") {
+        if (q.answered === null && !isRepeatedTap(e, previousTap)) answerQuiz(-1);
+      } else if (a === "next") {
         quiz.i++;
+        saveStudy();
         renderQuestion(e.detail ? { timeStamp: e.timeStamp, x: e.clientX, y: e.clientY } : null);
+      } else if (a === "setup") {
+        quiz = null;
+        saveStudy();
+        setBadge("");
+        enterAnim();
+        renderQuizSetup();
       }
     };
   }
 
+  // idx：選んだ選択肢の番号。-1 は「わからない」（不正解として記録し、答えを見せる）
   function answerQuiz(idx) {
     const q = quiz.qs[quiz.i];
     q.answered = idx;
-    const correct = q.options[idx] === q.w;
-    const p = prog(q.w.word);
+    const correct = idx >= 0 && q.options[idx] === q.w;
+    const p = prog(q.w.key);
     if (correct) {
       quiz.score++;
       quiz.combo++;
       quiz.best = Math.max(quiz.best, quiz.combo);
       const streak = (p.streak || 0) + 1;
-      logAnswer(q.w.word, true, "q", { ok: (p.ok || 0) + 1, streak, s: streak >= 2 ? MASTERED : Math.max(p.s || 0, LEARNING) });
+      logAnswer(q.w.key, true, "q", { ok: (p.ok || 0) + 1, streak, s: streak >= 2 ? MASTERED : Math.max(p.s || 0, LEARNING) });
     } else {
       quiz.combo = 0;
       quiz.missed.push(q.w);
-      logAnswer(q.w.word, false, "q", { ng: (p.ng || 0) + 1, streak: 0, s: LEARNING });
+      logAnswer(q.w.key, false, "q", { ng: (p.ng || 0) + 1, streak: 0, s: LEARNING });
     }
+    saveStudy();
+    showAnswer(q);
+    if (correct) burst($$(".opt", view)[idx], quiz.combo >= 3 ? 18 : 12);
+    if (navigator.vibrate) navigator.vibrate(correct ? 12 : [20, 40, 20]);
+    $("#fb").scrollIntoView({ behavior: motionPreference.matches ? "auto" : "smooth", block: "nearest" });
+  }
+
+  // 答えたあとの見た目（正解・不正解の色と解説、「次へ」）
+  function showAnswer(q) {
+    const idx = q.answered;
+    const correct = idx >= 0 && q.options[idx] === q.w;
     $$(".opt", view).forEach((el, i) => {
       el.disabled = true;
       if (q.options[i] === q.w) el.classList.add("correct");
       else if (i === idx) el.classList.add("wrong");
       else el.classList.add("dim");
     });
-    if (correct) burst($$(".opt", view)[idx], quiz.combo >= 3 ? 18 : 12);
-    if (navigator.vibrate) navigator.vibrate(correct ? 12 : [20, 40, 20]);
+    const skip = $("[data-act=skip]", view);
+    if (skip) skip.disabled = true;
     const last = quiz.i === quiz.qs.length - 1;
+    const head = idx < 0
+      ? `<div class="fb-head ng">${icon("quiz")}わからない</div>`
+      : `<div class="fb-head ${correct ? "ok" : "ng"}">${icon(correct ? "check" : "x")}${correct ? "正解！" : "不正解"}${correct && quiz.combo >= 2 ? `<span class="combo">${quiz.combo}連続</span>` : ""}</div>`;
     $("#fb").innerHTML = `
-      <div class="feedback glass">
-        <div class="fb-head ${correct ? "ok" : "ng"}">${icon(correct ? "check" : "x")}${correct ? "正解！" : "不正解"}${correct && quiz.combo >= 2 ? `<span class="combo">${quiz.combo}連続</span>` : ""}</div>
+      <div class="feedback surface">
+        ${head}
         <div>${q.w.no !== null ? `<span class="fb-no">${esc(noLabel(q.w))}</span>` : ""}<b>${esc(q.w.word)}</b>${q.w.reading ? `（${esc(q.w.reading)}）` : ""}</div>
         <div style="margin-top:2px">${esc(q.w.meaning)}</div>
         ${q.w.example ? `<div style="margin-top:6px;color:var(--ink-2);font-family:var(--font-serif)">例）${esc(q.w.example)}</div>` : ""}
       </div>
       <div style="height:12px"></div>
       <button class="btn primary block press" data-act="next"><span>${last ? "結果を見る" : "次へ"}</span></button>`;
-    $("#fb").scrollIntoView({ behavior: motionPreference.matches ? "auto" : "smooth", block: "nearest" });
   }
 
   function renderQuizResult() {
-    badgeEl.textContent = "";
+    setBadge("");
     enterAnim();
-    const n = quiz.qs.length;
-    const r = quiz.score / n;
+    const done = quiz;
+    saveStudy();
+    const n = done.qs.length;
+    const r = done.score / n;
     const msg = r === 1 ? "パーフェクト！" : r >= 0.8 ? "すばらしい！" : r >= 0.5 ? "いい調子。" : "復習してもう一度！";
     view.innerHTML = `
-      <div class="glass result">
+      <div class="surface result">
         <div class="badge-ico shine">${icon(r >= 0.8 ? "trophy" : "target")}</div>
-        <div class="score"><span data-count="${quiz.score}">${quiz.score}</span><span style="font-size:28px"> / ${n}</span></div>
+        <div class="score"><span data-count="${done.score}">${done.score}</span><span style="font-size:28px"> / ${n}</span></div>
         <div class="msg">${msg}</div>
-        <p class="note">正答率 ${Math.round(r * 100)}%${quiz.best >= 2 ? ` ・ 最高 ${quiz.best}連続正解` : ""}</p>
-        <button class="btn primary block press" data-act="retry"><span>もう一度</span></button>
-        ${quiz.missed.length ? `<div class="btn-row"><button class="btn glass press" data-act="miss"><span>間違えた${quiz.missed.length}問を解き直す</span></button></div>` : ""}
+        <p class="note">正答率 ${Math.round(r * 100)}%${done.best >= 2 ? ` ・ 最高 ${done.best}連続正解` : ""}</p>
+        <button class="btn primary block press" data-act="retry"><span>${icon("refresh")}同じ問題でもう一度</span></button>
+        ${done.missed.length ? `<div class="btn-row"><button class="btn glass press" data-act="miss"><span>間違えた${done.missed.length}問を解き直す</span></button></div>` : ""}
+        <div class="btn-row"><button class="btn glass press" data-act="setup"><span>${icon("sliders")}設定を変える</span></button></div>
       </div>
-      ${quiz.missed.length ? `<div class="section-title">間違えた語</div><div class="word-list" id="missList">${quiz.missed.map(wordRow).join("")}</div>` : ""}`;
+      ${done.missed.length ? `<div class="section-title">間違えた${L.noun}</div><div class="word-list" id="missList">${done.missed.map(wordRow).join("")}</div>` : ""}`;
     countUp();
     if (r >= 0.8) burst($(".badge-ico", view), 22);
     view.onclick = (e) => {
       const act = e.target.closest("[data-act]");
       if (!act) return;
-      if (act.dataset.act === "retry") renderQuizSetup();
-      else startQuiz(shuffle(quiz.missed));
+      if (act.dataset.act === "retry") startQuiz(shuffle(done.words), done.label);
+      else if (act.dataset.act === "miss") startQuiz(shuffle(done.missed), "間違えた問題");
+      else { quiz = null; saveStudy(); enterAnim(); renderQuizSetup(); }
     };
     const ml = $("#missList");
     if (ml) bindWordRows(ml);
   }
+
+  // ---------- 途中のカード・クイズを端末に残す ----------
+  // iOS のホーム画面アプリは裏に回すと終了されやすい。教科ごとに途中の束とクイズを保存しておき、
+  // 開き直したり教科を戻したりしたときに続きから出す（問題は key で持つ）
+  const SESSION_KEY = "kotaelog.session.v1";
+  const RESUME_WITHIN = 2 * 3600e3; // これより長く閉じていたら、続きの画面ではなくホームから始める
+  let session = { decks: {}, quizzes: {} };
+  try {
+    const s = JSON.parse(localStorage.getItem(SESSION_KEY));
+    if (s && typeof s === "object") {
+      session = { decks: s.decks && typeof s.decks === "object" ? s.decks : {}, quizzes: s.quizzes && typeof s.quizzes === "object" ? s.quizzes : {}, page: s.page, sid: s.sid, t: s.t };
+    }
+  } catch (_) { /* 保存領域が使えない環境では残さない */ }
+
+  function writeSession() {
+    try { localStorage.setItem(SESSION_KEY, JSON.stringify(session)); } catch (_) {}
+  }
+  const keysOf = (ws) => ws.map((w) => w.key);
+  // 今の教科の束・クイズと、開いている画面を保存する
+  function saveStudy() {
+    if (SID) {
+      if (deck) {
+        session.decks[SID] = { keys: keysOf(deck.list), i: deck.i, known: deck.known, unknown: deck.unknown,
+          missed: keysOf(deck.missed), custom: deck.custom, label: deck.label, stage: cardOpts.stage };
+      } else delete session.decks[SID];
+      if (quizActive()) {
+        session.quizzes[SID] = { qs: quiz.qs.map((q) => ({ k: q.w.key, m: q.mode, o: keysOf(q.options), a: q.answered })),
+          i: quiz.i, score: quiz.score, combo: quiz.combo, best: quiz.best, missed: keysOf(quiz.missed), words: keysOf(quiz.words), label: quiz.label };
+      } else delete session.quizzes[SID];
+    }
+    session.page = current;
+    session.sid = SID;
+    session.t = Date.now();
+    writeSession();
+  }
+  // 今の教科の束・クイズを読み戻す。問題データが変わって無くなった問題は除く
+  function restoreStudy() {
+    const get = (k) => BY_KEY.get(k);
+    const words = (keys) => (Array.isArray(keys) ? keys.map(get).filter(Boolean) : []);
+    deck = null;
+    quiz = null;
+    cardOpts.stage = "setup";
+    const d = session.decks[SID];
+    const list = words(d?.keys);
+    if (list.length) {
+      deck = { list, i: Math.min(Math.max(0, d.i | 0), list.length), known: d.known | 0, unknown: d.unknown | 0,
+        missed: words(d.missed), hist: [], custom: !!d.custom, label: String(d.label || ""), lastAnswerAt: -Infinity };
+      if (d.stage === "study") cardOpts.stage = "study";
+    }
+    const q = session.quizzes[SID];
+    if (q && Array.isArray(q.qs)) {
+      const qs = q.qs.map((x) => {
+        const w = get(x?.k);
+        const options = words(x?.o);
+        const a = Number.isInteger(x?.a) && x.a < options.length ? x.a : null;
+        return w && options.includes(w) ? { w, mode: x.m === "m2w" ? "m2w" : "w2m", options, answered: a } : null;
+      });
+      const i = q.i | 0;
+      if (qs.length && qs.every(Boolean) && i >= 0 && i < qs.length) {
+        quiz = { qs, i, score: q.score | 0, combo: q.combo | 0, best: q.best | 0, missed: words(q.missed), words: words(q.words), label: String(q.label || "") };
+        if (!quiz.words.length) quiz.words = qs.map((x) => x.w);
+      }
+    }
+  }
+  // その教科の途中の束・クイズを捨てる（テストの切り替え・学習記録のリセットなど）
+  function dropStudy(sid) {
+    delete session.decks[sid];
+    delete session.quizzes[sid];
+    if (sid === SID) { deck = null; quiz = null; cardOpts.stage = "setup"; }
+    writeSession();
+  }
+  // 裏に回るとき（そのまま終了されることがある）に、閉じた時刻を残す
+  document.addEventListener("visibilitychange", () => { if (document.visibilityState === "hidden") saveStudy(); });
+  window.addEventListener("pagehide", () => saveStudy());
 
   // ---------- 一覧 ----------
   const listOpts = { q: "", cat: "all", st: "all", sort: "no" };
@@ -1750,12 +2118,12 @@
 
   VIEWS.list = () => {
     view.innerHTML = `
-      <label class="search glass">
-        <svg width="18" height="18" viewBox="0 0 24 24"><circle cx="11" cy="11" r="7" stroke="currentColor" stroke-width="2" fill="none"/><path d="M20 20l-4-4" stroke="currentColor" stroke-width="2" stroke-linecap="round"/></svg>
-        <input id="q" type="search" placeholder="語・読み・意味・番号で検索" value="${esc(listOpts.q)}" autocomplete="off" enterkeyhint="search">
+      <label class="search">
+        <svg width="18" height="18" viewBox="0 0 24 24" aria-hidden="true"><circle cx="11" cy="11" r="7" stroke="currentColor" stroke-width="2" fill="none"/><path d="M20 20l-4-4" stroke="currentColor" stroke-width="2" stroke-linecap="round"/></svg>
+        <input id="q" type="search" placeholder="${L.search}" aria-label="${L.search}" value="${esc(listOpts.q)}" autocomplete="off" enterkeyhint="search">
       </label>
       <div id="listCats">${catChips(listOpts.cat)}</div>
-      <div id="listSt">${chipRow([["all", "すべて"], ["0", "未学習"], ["1", "学習中"], ["2", "覚えた"], ["star", "チェック"]], listOpts.st, "st")}</div>
+      <div id="listSt">${chipRow([["all", "すべて"], ["0", "未学習"], ["1", "学習中"], ["2", "覚えた"], ["review", "復習"], ["star", "チェック"]], listOpts.st, "st")}</div>
       <div class="list-bar">
         <div class="count-note" id="countNote"></div>
         <div class="seg-ctl sort-seg" role="group" aria-label="並び順">${SORTS.map(([v, l]) => `<button class="${listOpts.sort === v ? "on" : ""}" aria-pressed="${listOpts.sort === v}" data-sort="${v}">${l}</button>`).join("")}</div>
@@ -1767,8 +2135,9 @@
       const q = listOpts.q.trim().toLowerCase();
       const ws = WORDS.filter((w) => {
         if (listOpts.cat !== "all" && w.category !== listOpts.cat) return false;
-        const p = prog(w.word);
+        const p = prog(w.key);
         if (listOpts.st === "star" && !p.star) return false;
+        if (listOpts.st === "review" && !isDue(p)) return false;
         if (/^\d$/.test(listOpts.st) && (p.s || 0) !== Number(listOpts.st)) return false;
         if (q && String(w.no ?? "").toLowerCase() !== q.replace(/^no\.?\s*/, "") && !(w.word + w.reading + w.meaning + w.synonyms.join("") + w.antonyms.join("")).toLowerCase().includes(q)) return false;
         return true;
@@ -1777,11 +2146,11 @@
       if (listOpts.sort === "ng") {
         const order = new Map(ws.map((w, i) => [w, i]));
         ws.sort((a, b) => {
-          const pa = prog(a.word), pb = prog(b.word);
+          const pa = prog(a.key), pb = prog(b.key);
           return (pb.ng || 0) - (pa.ng || 0) || (pa.ok || 0) - (pb.ok || 0) || order.get(a) - order.get(b);
         });
       }
-      $("#countNote").innerHTML = `<span>${ws.length}語 ・ </span><span>球の上が正解、</span><span>下が不正解の回数</span>`;
+      $("#countNote").textContent = `${ws.length}${L.unit}`;
       listEl.innerHTML = ws.length ? ws.map(wordRow).join("") : `<div class="empty">見つかりませんでした</div>`;
     };
     renderList();
@@ -1813,25 +2182,25 @@
   // ---------- 苦手 ----------
   VIEWS.weak = () => {
     const render = () => {
-      const ws = WORDS.filter((w) => isWeak(w.word));
+      const ws = WORDS.filter((w) => isWeak(w.key));
       view.innerHTML = ws.length
-        ? `<div class="glass setting">
-            <h3>苦手な語 ${ws.length}語</h3>
-            <p>カードやクイズで間違えた語と、チェックをつけた語がここに集まります。</p>
+        ? `<div class="surface setting">
+            <h3>苦手な${L.noun} ${ws.length}${L.unit}</h3>
+            <p>カードやクイズで間違えた${L.noun}と、チェックをつけた${L.noun}がここに集まります。</p>
             <div class="btn-row" style="margin-top:0">
               <button class="btn glass press" data-act="cards"><span>${icon("cards")}カードで復習</span></button>
               <button class="btn primary press" data-act="quiz"><span>${icon("quiz")}クイズ</span></button>
             </div>
           </div>
           <div class="word-list" id="weakList">${ws.map(wordRow).join("")}</div>`
-        : emptyCard("sparkle", "苦手な語はありません", "カードやクイズで間違えた語、チェックをつけた語がここに表示されます。");
+        : emptyCard("sparkle", `苦手な${L.noun}はありません`, `カードやクイズで間違えた${L.noun}、チェックをつけた${L.noun}がここに表示されます。`);
       const wl = $("#weakList");
       if (wl) bindWordRows(wl, render);
       view.onclick = (e) => {
         const act = e.target.closest("[data-act]");
         if (!act) return;
-        if (act.dataset.act === "cards") go("cards", { words: ws });
-        else go("quiz", { words: shuffle(ws).slice(0, store.settings.quizCount) });
+        if (act.dataset.act === "cards") go("cards", { words: ws, label: "苦手" });
+        else go("quiz", { words: shuffle(ws).slice(0, store.settings.quizCount), label: "苦手" });
       };
     };
     render();
@@ -1847,7 +2216,7 @@
     const max = Math.max(1, ...days.map((d) => d.n));
     const tipText = (d) => `${d.today ? "今日" : `${d.m}/${d.day}`}　${d.n}問${d.n ? ` ・ 正答率 ${rate(d.ok, d.n)}%` : ""}`;
     const kpi = (ico, val, unit, label) =>
-      `<div class="kpi glass">${icon(ico)}<b>${val === null ? "–" : `<span data-count="${val}">${val}</span><em>${unit}</em>`}</b><small>${label}</small></div>`;
+      `<div class="kpi surface">${icon(ico)}<b>${val === null ? "–" : `<span data-count="${val}">${val}</span><em>${unit}</em>`}</b><small>${label}</small></div>`;
     const recent = logOf(sid).slice(-40).reverse();
 
     // 教科別（全教科のとき）／単元別（教科を選んでいるとき）
@@ -1858,7 +2227,7 @@
         const ok = l.reduce((a, e) => a + e.ok, 0);
         const m = masteredIn(s);
         const pct = rate(m, s.words.length);
-        return `<button class="cat-item glass press" data-subject="${esc(s.id)}" style="${subjStyle(s)}">
+        return `<button class="cat-item surface press" data-subject="${esc(s.id)}" style="${subjStyle(s)}">
           <span class="subj-ini sm">${esc(subjInitial(s))}</span>
           <div class="grow">
             <div class="row-top"><span class="cat-name">${esc(s.name)}</span><span class="cat-count">${s.words.length ? `習得 ${pct}%` : "準備中"}</span></div>
@@ -1868,7 +2237,7 @@
         </button>`;
       }).join("")}</div>`;
     } else if (WORDS.length) {
-      const catOf = new Map(WORDS.map((w) => [w.word, w.category]));
+      const catOf = new Map(WORDS.map((w) => [w.key, w.category]));
       const byCat = new Map();
       for (const e of logOf(SID)) {
         const c = catOf.get(e.w);
@@ -1882,7 +2251,7 @@
         const ws = WORDS.filter((w) => w.category === cat);
         const m = counts(ws)[MASTERED];
         const v = byCat.get(cat) || { n: 0, ok: 0 };
-        return `<div class="cat-item glass">
+        return `<div class="cat-item surface">
           <div class="grow">
             <div class="row-top"><span class="cat-name">${esc(cat)}</span><span class="cat-count">習得 ${m} / ${ws.length}</span></div>
             <div class="mini-bar"><i class="grow-x" style="width:${(m / ws.length) * 100}%"></i></div>
@@ -1901,7 +2270,7 @@
         ${kpi("target", sm.n ? rate(sm.ok, sm.n) : null, "%", "正答率")}
       </div>
 
-      <div class="glass chart-card">
+      <div class="surface chart-card">
         <div class="chart-head"><h3>直近14日の解答数</h3><span class="chart-tip" id="chartTip">${esc(tipText(days[days.length - 1]))}</span></div>
         <div class="bars">
           <span class="bars-max"><span>${max}問</span></span>
@@ -1914,12 +2283,12 @@
 
       <div class="section-title">最近の解答</div>
       ${recent.length
-        ? `<div class="glass log-card">${recent.map((e) => {
+        ? `<div class="surface log-card">${recent.map((e) => {
             const s = subjectById(e.s);
-            const open = e.s === SID && BY_WORD.has(e.w);
+            const open = e.s === SID && BY_KEY.has(e.w);
             return `<${open ? "button" : "div"} class="log-row ${e.ok ? "ok" : "ng"} ${open ? "press" : ""}" ${open ? `data-word="${esc(e.w)}"` : ""}>
               <span class="log-mark">${icon(e.ok ? "check" : "x")}</span>
-              <div class="grow"><div class="log-w">${esc(e.w)}</div><div class="log-sub">${!sid && s ? `${esc(s.name)} ・ ` : ""}${e.m === "q" ? "クイズ" : "カード"} ・ ${e.ok ? "正解" : "不正解"}</div></div>
+              <div class="grow"><div class="log-w">${esc(wordOfLog(e))}</div><div class="log-sub">${!sid && s ? `${esc(s.name)} ・ ` : ""}${e.m === "q" ? "クイズ" : "カード"} ・ ${e.ok ? "正解" : "不正解"}</div></div>
               <span class="log-t">${esc(relTime(e.t))}</span>
             </${open ? "button" : "div"}>`;
           }).join("")}</div>`
@@ -1957,10 +2326,13 @@
     if (message && questionUpdate) { message.hidden = false; message.textContent = "読み込み中…"; }
   }
 
+  const UPDATE_WAIT = 20000; // 電波が弱くて返事が来ないときは、ここで読み込みをやめる（ミリ秒）
   async function refreshQuestions(token, manual = false) {
     if (questionUpdate) return;
     const controller = new AbortController();
     questionUpdate = controller;
+    let timedOut = false;
+    const timer = setTimeout(() => { timedOut = true; controller.abort(); }, UPDATE_WAIT);
     showUpdateState();
     try {
       const changed = await DATA.refresh(token, controller.signal);
@@ -1981,12 +2353,14 @@
       }
       if (!tokenSaved) toast("問題は保存しました。トークンは端末に保存できませんでした");
     } catch (error) {
-      if (!controller.signal.aborted && (manual || current === "settings")) {
+      if ((timedOut || !controller.signal.aborted) && (manual || current === "settings")) {
+        const text = timedOut ? "通信に時間がかかりすぎたため、読み込みをやめました。電波の届くところでもう一度試してください。" : error.message;
         const message = $("#dataMsg", view);
-        if (message) { message.hidden = false; message.textContent = error.message; }
-        else toast(error.message);
+        if (message) { message.hidden = false; message.textContent = text; }
+        else toast(text);
       }
     } finally {
+      clearTimeout(timer);
       if (questionUpdate === controller) {
         questionUpdate = null;
         showUpdateState();
@@ -2007,21 +2381,21 @@
       return `<button class="chip glass press ${on ? "on" : ""}" data-test-subj="${esc(s.id)}" data-test="${esc(t)}" aria-pressed="${on}"><span>${esc(testName(t))}<span class="chip-n">${n}</span></span></button>`;
     };
     view.innerHTML = `
-      ${tested.length ? `<div class="glass setting">
+      ${tested.length ? `<div class="surface setting">
         <h3>${icon("calendar")}テスト</h3>
         <p>教科ごとに、学習するテストを選びます。選んだテストの問題だけがホーム・カード・クイズ・一覧に出ます。ふだんは問題がある中でいちばん新しいテストになります。</p>
         <div class="test-list">
           ${tested.map((s) => `<div class="test-row" style="--accent:${s.color[0]};--accent-2:${s.color[1]}">
             <div class="test-subj"><span class="subj-dot"></span>${esc(s.name)}</div>
             <div class="test-chips">
-              ${s.tests.map((t) => testChip(s, t, s.all.filter((w) => w.test === t).length)).join("")}
+              ${s.tests.map((t) => testChip(s, t, s.all.filter((w) => w.tests.includes(t)).length)).join("")}
               ${s.tests.length > 1 ? testChip(s, ALL_TESTS, s.all.length) : ""}
             </div>
           </div>`).join("")}
         </div>
         ${empty.length ? `<p class="test-note">${empty.map((s) => esc(s.name)).join("・")}はまだ問題がありません。</p>` : ""}
       </div>` : ""}
-      <div class="glass setting">
+      <div class="surface setting">
         <h3>${icon("refresh")}問題データ</h3>
         <p>${DATA.hasData()
           ? `${SUBJECTS.map((s) => `${esc(s.name)}（${s.all.length}）`).join(" / ")}<br>最終取得：${esc(atLabel)}`
@@ -2031,26 +2405,26 @@
                <button class="btn press primary" data-act="refresh"><span>今すぐ更新</span></button>
                <button class="btn glass press" data-act="forget"><span>トークンを削除</span></button>
              </div>`
-          : `<label class="search glass">
+          : `<label class="search">
                <input aria-label="GitHub 読み取り用トークン" id="tokenIn" type="password" placeholder="github_pat_…" autocomplete="off" autocapitalize="off" spellcheck="false" enterkeyhint="done">
              </label>
              <button class="btn press primary block" data-act="save" style="margin-top:10px"><span>保存して読み込む</span></button>
              <p style="margin-top:12px">トークンの作り方：GitHub の <a href="https://github.com/settings/personal-access-tokens/new" target="_blank" rel="noopener">Fine-grained token の作成画面</a> で、Repository access を「Only select repositories → ${esc(DATA.repo.split("/")[1])}」、Permissions の Contents を「Read-only」にして作成します。トークンはこの端末の中にだけ保存されます。</p>`}
         <p id="dataMsg" role="status" style="margin:10px 0 0" hidden></p>
       </div>
-      ${WORDS.length ? `<div class="glass setting">
+      ${WORDS.length ? `<div class="surface setting">
         <h3>${icon("book")}${esc(SUBJ.name)}の収録データ</h3>
-        <p>${testLabel(SUBJ) ? `${esc(testLabel(SUBJ))} ・ ` : ""}${WORDS.length}語 ・ ${CATEGORIES.length}単元<br>${CATEGORIES.map(esc).join(" / ")}</p>
+        <p>${testLabel(SUBJ) ? `${esc(testLabel(SUBJ))} ・ ` : ""}${WORDS.length}${L.unit} ・ ${CATEGORIES.length}単元<br>${CATEGORIES.map(esc).join(" / ")}</p>
       </div>` : ""}
-      <div class="glass setting">
+      <div class="surface setting">
         <h3>${icon("layers")}問題の追加</h3>
         <p><code>${esc(DATA.repo)}</code> の <code>subjects/</code> にある JSON に問題を足して push すると、次にアプリを開いたとき（または「今すぐ更新」）に反映されます。</p>
       </div>
-      <div class="glass setting">
+      <div class="surface setting">
         <h3>${icon("home")}ホーム画面に追加</h3>
         <p>共有メニューから「ホーム画面に追加」すると、全画面のアプリとして使えます（ブラウザの「戻る」も出ません）。</p>
       </div>
-      <div class="glass setting">
+      <div class="surface setting">
         <h3>${icon("x")}学習記録をリセット</h3>
         <p>進み具合・チェック・解答の履歴をこの端末から消去します。</p>
         <div class="btn-row" style="margin-top:0">
@@ -2099,13 +2473,14 @@
         if (!confirm(`${SUBJ.name}の学習記録と解答履歴を消去しますか？`)) return;
         delete store.progress[SID];
         store.log = store.log.filter((x) => x.s !== SID);
+        dropStudy(SID);
       } else if (a === "reset-all") {
         if (!confirm("すべての教科の学習記録と解答履歴を消去しますか？")) return;
         store.progress = {};
         store.log = [];
+        SUBJECTS.forEach((x) => dropStudy(x.id));
       } else return;
       save();
-      deck = null;
       toast("リセットしました");
       updateDrawerSub();
     };
@@ -2190,11 +2565,13 @@
     }
     if (sheetOpen() || subjMenuOpen() || e.target.closest("[data-noswipe], input, textarea, select")) return;
     const t = e.touches[0];
+    // 暗記カードの上は、左右に払って判定する操作に使う。サイドバーは画面の左端から引き出したときだけ開く
+    if (t.clientX >= EDGE && e.target.closest(".flip-scene")) return;
     // 端からの戻るだけを抑止する。ボタンのタップや単元の横スクロールはネイティブに任せる。
     const edge = !standalone && t.clientX < EDGE && !e.target.closest("button, a, [data-flip]");
     if (edge && e.cancelable) e.preventDefault();
     g = { x0: t.clientX, y0: t.clientY, x: t.clientX, t0: performance.now(),
-      edge, mode: null, open: isOpen(), w: drawer.offsetWidth + 24 };
+      edge, mode: null, open: isOpen(), w: drawer.offsetWidth + 32 };
   }, { passive: false });
 
   document.addEventListener("touchmove", (e) => {
@@ -2319,7 +2696,12 @@
     }
   } catch (_) {}
 
-  go("home");
+  // 前に閉じたとき、カードやクイズの途中だったら、その画面から続ける（長く閉じていたらホームから）
+  restoreStudy();
+  const resumeAt = session.sid === SID && Date.now() - (session.t || 0) < RESUME_WITHIN &&
+    ((session.page === "cards" && cardOpts.stage === "study" && deck && deck.i < deck.list.length) ||
+     (session.page === "quiz" && quizActive())) ? session.page : "home";
+  go(resumeAt);
 
   if (DATA.hasToken()) refreshQuestions();
 

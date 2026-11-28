@@ -15,8 +15,9 @@
   <link rel="apple-touch-icon" href="icons/apple-touch-icon.png">
   <link rel="preconnect" href="https://fonts.googleapis.com">
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
-  <link href="https://fonts.googleapis.com/css2?family=Shippori+Mincho+B1:wght@600;800&family=Zen+Kaku+Gothic+New:wght@400;500;700&display=swap" rel="stylesheet">
-  <link rel="stylesheet" href="css/style.css?v=26">
+  <!-- crossorigin：オフライン用に Service Worker が保存できる形（CORS）で受け取る -->
+  <link href="https://fonts.googleapis.com/css2?family=Shippori+Mincho+B1:wght@600;800&family=Zen+Kaku+Gothic+New:wght@400;500;700&display=swap" rel="stylesheet" crossorigin>
+  <link rel="stylesheet" href="css/style.css?v=27">
 </head>
 <body>
   <!-- 背景（ガラス越しに透ける色の層） -->
@@ -27,22 +28,33 @@
     <span class="blob b4"></span>
   </div>
 
+  <!-- 上端：スクロールした中身が上のバーの下を通るとき、ぼかして薄める（iOS 26 の scroll edge effect）。
+       ホーム画面アプリでは、ステータスバー（白い文字）の後ろを少し暗くして読めるようにする -->
+  <div class="edge-top" aria-hidden="true"></div>
+  <div class="status-band" aria-hidden="true"></div>
+
+  <!-- 上のバー：[メニュー][答][画面名（下に進み具合）][教科] -->
   <header class="topbar glass" id="topbar">
     <button class="icon-btn" id="menuBtn" aria-controls="drawer" aria-expanded="false" aria-label="メニューを開く">
-      <svg viewBox="0 0 24 24" width="22" height="22"><path d="M4 7h16M4 12h11M4 17h16" stroke="currentColor" stroke-width="2" stroke-linecap="round" fill="none"/></svg>
+      <svg viewBox="0 0 24 24" width="22" height="22" aria-hidden="true"><path d="M4 7h16M4 12h11M4 17h16" stroke="currentColor" stroke-width="2" stroke-linecap="round" fill="none"/></svg>
     </button>
-    <span class="wordmark"><span class="brand-mark" aria-hidden="true">答</span>コタエログ</span>
-    <h1 class="topbar-title" id="viewTitle">ホーム</h1>
-    <span class="topbar-badge" id="topBadge"></span>
+    <span class="brand-mark" aria-hidden="true">答</span>
+    <div class="topbar-heading">
+      <h1 class="topbar-title" id="viewTitle">コタエログ</h1>
+      <span class="topbar-badge" id="topBadge"></span>
+    </div>
     <button class="subj-pill" id="subjPill" aria-controls="subjMenu" aria-label="教科を切り替える" aria-haspopup="menu" aria-expanded="false" hidden>
       <span class="subj-dot"></span><span id="subjName"></span>
       <svg viewBox="0 0 24 24" width="14" height="14" aria-hidden="true"><path d="m6.5 9.5 5.5 5.5 5.5-5.5" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"/></svg>
     </button>
   </header>
 
-  <!-- 右上の教科プルダウン -->
+  <!-- 右上の教科プルダウン（教科ボタンそのものが伸びて、メニューになる） -->
   <div class="menu-scrim" id="menuScrim"></div>
-  <div class="subj-menu glass" id="subjMenu" role="menu" aria-label="教科"></div>
+  <div class="subj-menu" id="subjMenu" role="menu" aria-label="教科">
+    <div class="menu-glass glass" aria-hidden="true"></div>
+    <div class="menu-body" id="subjMenuBody"></div>
+  </div>
 
   <div class="scroller" id="scroller"><main id="view" class="view"></main></div>
 
@@ -76,7 +88,7 @@
 
   <div class="toast glass" id="toast" role="status"></div>
 
-  <script src="js/data.js?v=3"></script>
-  <script src="js/app.js?v=27"></script>
+  <script src="js/data.js?v=4"></script>
+  <script src="js/app.js?v=28"></script>
 </body>
 </html>
