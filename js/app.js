@@ -1745,7 +1745,8 @@
   }
 
   // ---------- 一覧 ----------
-  const listOpts = { q: "", cat: "all", st: "all" };
+  const listOpts = { q: "", cat: "all", st: "all", sort: "no" };
+  const SORTS = [["no", "番号順"], ["ng", "間違えた順"]];
 
   VIEWS.list = () => {
     view.innerHTML = `
@@ -1755,7 +1756,10 @@
       </label>
       <div id="listCats">${catChips(listOpts.cat)}</div>
       <div id="listSt">${chipRow([["all", "すべて"], ["0", "未学習"], ["1", "学習中"], ["2", "覚えた"], ["star", "チェック"]], listOpts.st, "st")}</div>
-      <div class="count-note" id="countNote"></div>
+      <div class="list-bar">
+        <div class="count-note" id="countNote"></div>
+        <div class="seg-ctl sort-seg" role="group" aria-label="並び順">${SORTS.map(([v, l]) => `<button class="${listOpts.sort === v ? "on" : ""}" aria-pressed="${listOpts.sort === v}" data-sort="${v}">${l}</button>`).join("")}</div>
+      </div>
       <div class="word-list" id="wordList"></div>`;
 
     const listEl = $("#wordList");
@@ -1769,7 +1773,15 @@
         if (q && String(w.no ?? "").toLowerCase() !== q.replace(/^no\.?\s*/, "") && !(w.word + w.reading + w.meaning + w.synonyms.join("") + w.antonyms.join("")).toLowerCase().includes(q)) return false;
         return true;
       });
-      $("#countNote").textContent = `${ws.length}語 ・ 球の上が正解、下が不正解の回数`;
+      // 間違えた順：不正解の回数が多い順。同じ回数なら正解が少ない方を上に、それも同じなら番号順
+      if (listOpts.sort === "ng") {
+        const order = new Map(ws.map((w, i) => [w, i]));
+        ws.sort((a, b) => {
+          const pa = prog(a.word), pb = prog(b.word);
+          return (pb.ng || 0) - (pa.ng || 0) || (pa.ok || 0) - (pb.ok || 0) || order.get(a) - order.get(b);
+        });
+      }
+      $("#countNote").innerHTML = `<span>${ws.length}語 ・ </span><span>球の上が正解、</span><span>下が不正解の回数</span>`;
       listEl.innerHTML = ws.length ? ws.map(wordRow).join("") : `<div class="empty">見つかりませんでした</div>`;
     };
     renderList();
@@ -1787,6 +1799,12 @@
       if (st) {
         listOpts.st = st.dataset.st;
         $$("[data-st]", view).forEach((b) => b.classList.toggle("on", b === st));
+        return renderList();
+      }
+      const sort = e.target.closest("[data-sort]");
+      if (sort && listOpts.sort !== sort.dataset.sort) {
+        listOpts.sort = sort.dataset.sort;
+        $$("[data-sort]", view).forEach((b) => { b.classList.toggle("on", b === sort); b.setAttribute("aria-pressed", String(b === sort)); });
         renderList();
       }
     };

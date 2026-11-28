@@ -713,6 +713,12 @@ input { font: inherit; color: inherit; -webkit-user-select: text; user-select: t
 .star:active { transform: scale(0.8); }
 .empty { text-align: center; color: var(--ink-2); padding: 40px 20px; }
 .count-note { font-size: 12px; color: var(--ink-2); margin: 0 6px 10px; }
+/* 一覧：語数の説明と並び順の切り替えを1行に */
+.list-bar { display: flex; align-items: center; gap: 10px; margin-bottom: 10px; }
+.list-bar .count-note { flex: 1; min-width: 0; margin: 0 0 0 6px; }
+.list-bar .count-note span { display: inline-block; }
+.sort-seg { flex: none; margin-bottom: 0; padding: 3px; gap: 2px; }
+.sort-seg button { padding: 7px 12px; font-size: 12px; }
 
 /* ---------- サイドバー ---------- */
 .scrim {
