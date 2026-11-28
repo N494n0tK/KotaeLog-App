@@ -66,6 +66,8 @@
         name: String(s.name || (f && f.name) || s.id),
         // 教科の色 [メイン, グラデーションの相方]（任意。無ければアプリ側で決める）
         color: Array.isArray(s.color) ? s.color.slice(0, 2).map(String) : null,
+        // 教科の種類（任意）："vocab" = 単語帳（語・意味）、"qa" = 一問一答（答え・問題）。無ければアプリ側で見分ける
+        kind: s.kind === "qa" || s.kind === "vocab" ? s.kind : null,
         items: f.items,
       };
     }));
