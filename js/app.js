@@ -2715,7 +2715,7 @@
         </div>
       </section>`;
 
-    // ---------- 数字のウィジェット ----------
+    // ---------- 数字のウィジェット（大きな数字は今日の分、下の小さな文字はこれまでの分） ----------
     const due = sums.reduce((t, x) => t + x.due, 0);
     const dueNames = sums.filter((x) => x.due).map((x) => x.s.name);
     const kpi = (cls, ico, label, key, value, unit, note) => `<div class="widget w-kpi ${cls}" style="${d()}">
@@ -2724,9 +2724,9 @@
         <span class="wk-note">${note}</span>
       </div>`;
     const kpis = `<div class="w-kpis">
-        ${kpi("k-today", "calendar", "今日の解答", "tn", sm.tn, "問", sm.tn ? `正答率 ${rate(sm.tok, sm.tn)}%` : "まだ解いていません")}
+        ${kpi("k-today", "calendar", "今日の解答", "tn", sm.tn, "問", sm.n ? `これまで ${sm.n}問` : "まだ解いていません")}
         ${kpi("k-streak", "flame", "連続学習", "streak", sm.streak, "日", sm.tn ? "今日も学習しました" : sm.streak ? `今日解くと${sm.streak + 1}日に` : "今日から始めよう")}
-        ${kpi("k-rate", "target", "正答率", "rate", sm.n ? rate(sm.ok, sm.n) : null, "%", `これまで ${sm.n}問`)}
+        ${kpi("k-rate", "target", "今日の正答率", "rate", sm.tn ? rate(sm.tok, sm.tn) : null, "%", sm.n ? `累計 ${rate(sm.ok, sm.n)}%` : "まだ記録がありません")}
         ${kpi("k-due", "refresh", "今日の復習", "due", due, "件", dueNames.length ? `${esc(dueNames.slice(0, 2).join("・"))}${dueNames.length > 2 ? " ほか" : ""}` : "復習はありません")}
       </div>`;
 

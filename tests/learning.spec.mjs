@@ -691,10 +691,13 @@ test("サイドバーの「コタエログ」から全教科のダッシュボ�
   expect(await page.locator(".dr-legend li").allTextContents()).toEqual(["現代国語27%", "美術17%"]);
   // 解いた教科の輪が伸びる
   await expect.poll(() => page.locator(".dr-arc").evaluateAll(els => els.map(el => parseFloat(el.style.strokeDasharray) > 0))).toEqual([true, true]);
+  // 数字は今日の分を大きく、これまでの分を下に小さく出す
   await expect(page.locator(".k-today .wk-val")).toHaveText("2問");
-  await expect(page.locator(".k-today .wk-note")).toHaveText("正答率 50%");
+  await expect(page.locator(".k-today .wk-note")).toHaveText("これまで 3問");
   await expect(page.locator(".k-streak .wk-val")).toHaveText("1日");
-  await expect(page.locator(".k-rate .wk-val")).toHaveText("67%");
+  await expect(page.locator(".k-rate .wk-top")).toHaveText("今日の正答率");
+  await expect(page.locator(".k-rate .wk-val")).toHaveText("50%");
+  await expect(page.locator(".k-rate .wk-note")).toHaveText("累計 67%");
   await expect(page.locator(".k-due .wk-val")).toHaveText("1件");
   await expect(page.locator(".k-due .wk-note")).toHaveText("現代国語");
 
@@ -746,6 +749,24 @@ test("ダッシュボードの空は教科の色を順に移り変わり、動�
   expect(await layers()).toEqual(before);
   expect(before.every(l => l.moving === 0)).toBe(true);
   await expect(page.locator(".sky")).toHaveCSS("animation-name", "none");
+});
+
+test("今日まだ解いていない日のダッシュボードは、今日の正答率を空けて、これまでの分を下に出す", async ({ page }) => {
+  const day = 864e5;
+  const now = Date.now();
+  await openWith(page, subjects, {
+    settings: { cardShuffle: false },
+    log: [
+      { t: now - 2 * day, s: "jp", w: "月", ok: 1, m: "c" },
+      { t: now - 2 * day + 1000, s: "jp", w: "風", ok: 0, m: "c" },
+    ],
+  });
+  await page.locator("#menuBtn").tap();
+  await page.locator("#drawerHome").tap();
+  await expect(page.locator(".k-today .wk-val")).toHaveText("0問");
+  await expect(page.locator(".k-today .wk-note")).toHaveText("これまで 2問");
+  await expect(page.locator(".k-rate .wk-val")).toHaveText("–");
+  await expect(page.locator(".k-rate .wk-note")).toHaveText("累計 50%");
 });
 
 test("問題をまだ読み込んでいなくても、ダッシュボードから接続の設定へ進める", async ({ page }) => {
