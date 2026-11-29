@@ -17,7 +17,7 @@
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
   <!-- crossorigin：オフライン用に Service Worker が保存できる形（CORS）で受け取る -->
   <link href="https://fonts.googleapis.com/css2?family=Shippori+Mincho+B1:wght@600;800&family=Zen+Kaku+Gothic+New:wght@400;500;700&display=swap" rel="stylesheet" crossorigin>
-  <link rel="stylesheet" href="css/style.css?v=29">
+  <link rel="stylesheet" href="css/style.css?v=30">
 </head>
 <body>
   <!-- 背景（ガラス越しに透ける色の層） -->
@@ -26,6 +26,8 @@
     <span class="blob b2"></span>
     <span class="blob b3"></span>
     <span class="blob b4"></span>
+    <!-- ダッシュボードの空：全教科の色が順にゆっくり移り変わる（中身は JS が入れる） -->
+    <div class="sky" id="sky"></div>
   </div>
 
   <!-- 上端：スクロールした中身が上のバーの下を通るとき、ぼかして薄める（iOS 26 の scroll edge effect）。
@@ -61,13 +63,15 @@
   <!-- サイドバー -->
   <div class="scrim" id="scrim"></div>
   <nav class="drawer glass" id="drawer" aria-label="メニュー" aria-hidden="true" inert>
-    <div class="drawer-head">
-      <div class="drawer-logo">答</div>
-      <div>
-        <div class="drawer-title">コタエログ</div>
-        <div class="drawer-sub" id="drawerSub"></div>
-      </div>
-    </div>
+    <!-- 見出しを押すと、全教科のダッシュボード -->
+    <button class="drawer-head" id="drawerHome" data-nav="dashboard" title="全教科のダッシュボードを開く">
+      <span class="drawer-logo" aria-hidden="true">答</span>
+      <span class="drawer-id">
+        <span class="drawer-title">コタエログ<span class="sr-only">：全教科のダッシュボード</span></span>
+        <span class="drawer-sub" id="drawerSub"></span>
+      </span>
+      <svg class="chev" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m9.5 6 6 6-6 6"/></svg>
+    </button>
     <div class="drawer-subj" id="drawerSubjWrap" hidden>
       <button class="subj-select" id="drawerSubjBtn" aria-haspopup="true" aria-expanded="false">
         <span class="subj-ini sm" id="drawerSubjIni"></span>
@@ -90,6 +94,6 @@
 
   <script src="js/data.js?v=5"></script>
   <script src="js/sync.js?v=1"></script>
-  <script src="js/app.js?v=31"></script>
+  <script src="js/app.js?v=32"></script>
 </body>
 </html>

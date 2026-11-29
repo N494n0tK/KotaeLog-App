@@ -879,7 +879,21 @@ body.drawer-open .scrim { opacity: 1; pointer-events: auto; }
 body.drawer-open .drawer { transform: translateX(0); }
 body.dragging .drawer, body.dragging .scrim { transition: none; }
 
-.drawer-head { display: flex; align-items: center; gap: 12px; padding: 4px 8px 20px; }
+/* 見出し（答 コタエログ）：押すと全教科のダッシュボード */
+.drawer-head {
+  width: 100%;
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  margin: 0 0 14px;
+  padding: 6px 10px 6px 6px;
+  border-radius: 26px;
+  text-align: left;
+  transition: background 0.25s, transform 0.4s var(--spring);
+}
+.drawer-head:active { transform: scale(0.97); }
+.drawer-head.on { background: rgba(255, 255, 255, 0.42); box-shadow: inset 0 1px 0 var(--glass-hi), 0 6px 16px -10px rgba(20, 26, 80, 0.5); }
+.drawer-id { flex: 1; min-width: 0; display: grid; line-height: 1.35; }
 .drawer-logo {
   width: 48px;
   height: 48px;
@@ -1872,3 +1886,357 @@ kbd {
   .feedback b { font-size: 22px; }
   .face .tag { padding: 5px 12px; }
 }
+
+/* ============================================================
+   ダッシュボード（全教科）
+   教科の色が順に移り変わる空の上に、ガラスのウィジェットを浮かべる（iOS のホーム画面のウィジェットと同じ考え方）。
+   ウィジェットは透明なガラス。後ろの空はなめらかなグラデーションなので、ぼかしても見た目はほとんど変わらない。
+   動き続ける空の上で毎フレームぼかし直さないよう、ぼかし（backdrop-filter）は使わず、
+   透ける白・縁の光（スペキュラー）・上側の明るい帯・下側の暗い帯で厚みを見せる
+   ============================================================ */
+.sr-only { position: absolute; width: 1px; height: 1px; margin: -1px; padding: 0; overflow: hidden; clip-path: inset(50%); white-space: nowrap; border: 0; }
+:root { --w-chip: rgba(255, 255, 255, 0.5); --w-cell: rgba(20, 26, 51, 0.07); }
+@media (prefers-color-scheme: dark) { :root { --w-chip: rgba(255, 255, 255, 0.1); --w-cell: rgba(255, 255, 255, 0.08); } }
+
+/* ---------- サイドバーの見出し ---------- */
+/* 「答」は全教科の入口なので、全教科の色を混ぜた小さな空で塗る（JS） */
+.drawer-logo {
+  flex: none;
+  text-shadow: 0 1px 3px rgba(16, 22, 60, 0.4);
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.6), inset 0 0 0 0.5px rgba(255, 255, 255, 0.35), 0 8px 20px -8px rgba(60, 70, 170, 0.6);
+}
+@media (prefers-color-scheme: dark) { .drawer-head.on { background: rgba(255, 255, 255, 0.14); } }
+@media (hover: hover) and (pointer: fine) { .drawer-head:not(.on):hover { background-color: var(--fill); } }
+
+/* ---------- 空：全教科の色が順にゆっくり移り変わる ----------
+   2枚の層（.sky-layer）を JS が交互に塗り替えて重ね、上の層をゆっくり浮かび上がらせる。
+   空ぜんたいはゆっくり回りながら漂う。ダッシュボードを開いているあいだだけ見せて動かす */
+.sky {
+  position: absolute;
+  inset: 0;
+  opacity: 0;
+  visibility: hidden;
+  transition: opacity 0.9s var(--ease), visibility 0s linear 0.9s;
+  animation: skyDrift 46s ease-in-out infinite alternate paused;
+  --sky-base: #eef0fb;
+  --sky-mix: #ffffff;
+  --sky-amt: 66%;
+  background: var(--sky-base);
+}
+body[data-page="dashboard"] .sky { opacity: 1; visibility: visible; transition: opacity 0.9s var(--ease); animation-play-state: running; }
+.blob { transition: opacity 0.9s var(--ease); }
+body[data-page="dashboard"] .blob { opacity: 0; animation-play-state: paused; }
+.sky-layer {
+  position: absolute;
+  inset: -22%;
+  opacity: 0;
+  will-change: opacity;
+  background:
+    radial-gradient(34% 30% at 30% 26%, color-mix(in oklab, var(--k1) var(--sky-amt), var(--sky-mix)) 0%, transparent 100%),
+    radial-gradient(32% 30% at 74% 24%, color-mix(in oklab, var(--k2) var(--sky-amt), var(--sky-mix)) 0%, transparent 100%),
+    radial-gradient(36% 32% at 70% 76%, color-mix(in oklab, var(--n1) var(--sky-amt), var(--sky-mix)) 0%, transparent 100%),
+    radial-gradient(34% 30% at 26% 78%, color-mix(in oklab, var(--p2) var(--sky-amt), var(--sky-mix)) 0%, transparent 100%),
+    linear-gradient(160deg, color-mix(in oklab, var(--k1) 34%, var(--sky-base)), color-mix(in oklab, var(--n1) 30%, var(--sky-base)));
+}
+@keyframes skyDrift {
+  0% { transform: rotate(-4deg) scale(1.04); }
+  50% { transform: rotate(5deg) scale(1.14) translate(2%, -2%); }
+  100% { transform: rotate(-2deg) scale(1.08) translate(-2%, 3%); }
+}
+@media (prefers-color-scheme: dark) {
+  .sky { --sky-base: #080b1c; --sky-mix: #060816; --sky-amt: 58%; }
+}
+
+/* ---------- 見出し：アプリの名前に、全教科の色のグラデーションがゆっくり流れる ---------- */
+.view[data-page="dashboard"] { max-width: 1020px; --ink-2: rgba(16, 20, 46, 0.84); --ink-3: rgba(16, 20, 46, 0.76); }
+@media (prefers-color-scheme: dark) {
+  .view[data-page="dashboard"] { --ink-2: rgba(246, 247, 255, 0.86); --ink-3: rgba(246, 247, 255, 0.76); }
+}
+.dash-head { display: flex; align-items: flex-end; justify-content: space-between; gap: 12px; margin: 8px 4px 18px; }
+.dash-head .grow { min-width: 0; }
+.dash-head small { display: block; margin-bottom: 2px; font-size: 12px; font-weight: 700; letter-spacing: 0.14em; color: var(--ink-2); }
+.dash-title {
+  --tg-mix: #10163a;
+  --tg-amt: 80%;
+  margin: 0;
+  padding-block: 0.04em;
+  font-size: clamp(34px, 7vw, 52px);
+  line-height: 1.15;
+  letter-spacing: -0.04em;
+  background: var(--title-grad) 0 0 / 400% 100%;
+  -webkit-background-clip: text;
+  background-clip: text;
+  color: transparent;
+  animation: titleFlow 30s linear infinite;
+}
+/* 2周ぶん並べたグラデーションを、ちょうど1周ずらす（400% の幅のうち 200%）とつながる */
+@keyframes titleFlow { to { background-position: 66.6667% 0; } }
+@media (prefers-color-scheme: dark) { .dash-title { --tg-mix: #ffffff; --tg-amt: 64%; } }
+.dash-date {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  margin-bottom: 8px;
+  padding: 6px 12px;
+  border-radius: 999px;
+  font-size: 13px;
+  font-weight: 700;
+  color: var(--ink-2);
+  background: rgba(255, 255, 255, 0.58);
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.7), inset 0 0 0 0.5px rgba(255, 255, 255, 0.4);
+}
+.dash-date .ico { width: 15px; height: 15px; }
+@media (prefers-color-scheme: dark) {
+  .dash-date { background: rgba(6, 8, 24, 0.42); box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.22), inset 0 0 0 0.5px rgba(255, 255, 255, 0.16); }
+}
+
+/* ---------- ウィジェット（透明なガラス） ---------- */
+@property --w-glow { syntax: "<number>"; inherits: true; initial-value: 0; }
+.widget {
+  --w-bg: rgba(255, 255, 255, 0.38);
+  --w-bg-2: rgba(255, 255, 255, 0.14);
+  --w-bg-3: rgba(255, 255, 255, 0.27);
+  --w-rim: rgba(255, 255, 255, 0.92);
+  --w-lens: rgba(255, 255, 255, 0.5);
+  --w-hi: rgba(255, 255, 255, 0.95);
+  --w-thick: rgba(255, 255, 255, 0.75);
+  --w-shade: rgba(40, 46, 120, 0.2);
+  --w-shadow: 0 24px 46px -28px rgba(24, 28, 80, 0.55), 0 2px 6px -2px rgba(24, 28, 80, 0.1);
+  --w-tint: linear-gradient(transparent, transparent);
+  --w-smoke: transparent;
+  --w-ring: 0 0 0 0 transparent;
+  --glass-press: rgba(255, 255, 255, 0.22);
+  --bloom-k: 0.7;
+  --radius: 28px;
+  position: relative;
+  padding: 16px;
+  border-radius: var(--radius);
+  color: var(--ink);
+  /* 上から：マウスで指した場所の光・教科の色のにじみ・透けるガラス */
+  background:
+    radial-gradient(240px circle at var(--hx, 50%) var(--hy, 0%), rgba(255, 255, 255, calc(var(--w-glow) * 0.3)), transparent 70%),
+    var(--w-tint),
+    linear-gradient(160deg, var(--w-bg) 0%, var(--w-bg-2) 56%, var(--w-bg-3) 100%) var(--w-smoke);
+  box-shadow:
+    inset 0 1px 0.5px var(--w-hi),
+    inset 0 -1px 0.5px rgba(255, 255, 255, 0.35),
+    inset 0 0 0 0.5px rgba(255, 255, 255, 0.4),
+    inset 0 12px 18px -14px var(--w-thick),
+    inset 0 -16px 22px -18px var(--w-shade),
+    inset 0 0 16px -5px var(--w-lens),
+    var(--w-shadow),
+    var(--w-ring);
+  isolation: isolate;
+  overflow: hidden;
+  transition: --w-glow 0.45s var(--ease);
+}
+/* 縁の光（左上と右下が光る）。マウスで指した近くの縁はさらに光る */
+.widget::before {
+  content: "";
+  position: absolute;
+  inset: 0;
+  z-index: 3;
+  padding: 1px;
+  border-radius: inherit;
+  background:
+    radial-gradient(150px circle at var(--hx, 50%) var(--hy, 0%), rgba(255, 255, 255, var(--w-glow)), transparent 72%),
+    linear-gradient(135deg, var(--w-rim) 0%, rgba(255, 255, 255, 0.1) 30%, rgba(255, 255, 255, 0) 55%, rgba(255, 255, 255, 0.18) 78%, var(--w-rim) 100%);
+  -webkit-mask: linear-gradient(#000 0 0) content-box, linear-gradient(#000 0 0);
+  -webkit-mask-composite: xor;
+  mask: linear-gradient(#000 0 0) content-box, linear-gradient(#000 0 0);
+  mask-composite: exclude;
+  pointer-events: none;
+}
+.widget > * { position: relative; z-index: 2; }
+/* 押せるウィジェット（教科・くわしい記録）：押すとふくらんで光り、離すとぷるんと戻る */
+.widget.press {
+  transition: scale 0.55s var(--spring), translate 0.55s var(--spring), --rim-hot 0.7s var(--ease), --bloom 0.6s var(--ease),
+    box-shadow 0.5s var(--ease), background-color 0.3s, --w-glow 0.45s var(--ease);
+}
+.widget.press.is-pressed {
+  box-shadow:
+    inset 0 1px 0.5px var(--w-hi),
+    inset 0 0 0 0.5px rgba(255, 255, 255, 0.5),
+    inset 0 0 28px -8px rgba(255, 255, 255, 0.6),
+    var(--w-shadow),
+    var(--w-ring);
+}
+@media (hover: hover) and (pointer: fine) { .widget:hover { --w-glow: 1; } }
+@media (prefers-color-scheme: dark) {
+  .widget {
+    --w-bg: rgba(255, 255, 255, 0.13);
+    --w-bg-2: rgba(255, 255, 255, 0.045);
+    --w-bg-3: rgba(255, 255, 255, 0.09);
+    --w-rim: rgba(255, 255, 255, 0.45);
+    --w-hi: rgba(255, 255, 255, 0.42);
+    --w-thick: rgba(255, 255, 255, 0.16);
+    --w-shade: rgba(0, 0, 0, 0.3);
+    --w-lens: rgba(255, 255, 255, 0.13);
+    --w-smoke: rgba(6, 8, 24, 0.3);
+    --w-shadow: 0 24px 48px -26px rgba(0, 0, 0, 0.8), 0 2px 6px -2px rgba(0, 0, 0, 0.35);
+    --glass-press: rgba(255, 255, 255, 0.08);
+  }
+}
+@media (prefers-reduced-transparency: reduce) {
+  .widget { --w-bg: var(--surface-solid); --w-bg-2: var(--surface-solid); --w-bg-3: var(--surface-solid); --w-tint: linear-gradient(transparent, transparent); }
+}
+
+/* ---------- 並べ方：スマホは1列、広くなるほど横に並べる（ダッシュボードの幅で決める） ---------- */
+.dash-wrap { container: dash / inline-size; }
+.dash { display: grid; grid-template-columns: minmax(0, 1fr); gap: 12px; }
+.w-kpis, .w-subjects { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px; }
+.dash-label { margin: 14px 4px 0; }
+@container dash (min-width: 560px) {
+  .dash { grid-template-columns: repeat(12, minmax(0, 1fr)); gap: 14px; }
+  .dash > * { grid-column: 1 / -1; }
+  .w-kpis { grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 14px; }
+  .w-subjects { grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 14px; }
+}
+@container dash (min-width: 820px) {
+  .w-rings { grid-column: span 7; }
+  .w-kpis { grid-column: span 5; grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .w-chart, .w-heat { grid-column: span 6; }
+}
+/* 開いたとき：ウィジェットが下から順にふわっと浮かび上がる */
+@media (prefers-reduced-motion: no-preference) {
+  .dash.rise .widget, .dash.rise .dash-label { animation: widgetRise 0.85s var(--spring) var(--d, 0ms) backwards; }
+}
+@keyframes widgetRise { from { opacity: 0; transform: translateY(24px) scale(0.94); } }
+
+/* ---------- 共通の見出し ---------- */
+.w-head { display: flex; align-items: baseline; justify-content: space-between; flex-wrap: wrap; gap: 2px 10px; margin-bottom: 12px; }
+.w-head h3 { margin: 0; font-size: 15px; letter-spacing: 0.02em; }
+.w-note { font-size: 12px; color: var(--ink-2); font-variant-numeric: tabular-nums; }
+
+/* ---------- 全教科の達成度：教科ごとの輪（外側から教科の順） ---------- */
+.dr-body { display: flex; align-items: center; gap: clamp(14px, 4cqi, 32px); }
+.dr-ring { position: relative; flex: none; width: min(48%, 240px); aspect-ratio: 1; container-type: inline-size; }
+.dr-svg { display: block; width: 100%; height: 100%; transform: rotate(-90deg); }
+.dr-track { fill: none; stroke-opacity: 0.16; }
+.dr-arc { fill: none; stroke-linecap: round; transition: stroke-dasharray 1.5s var(--ease); transition-delay: calc(var(--i, 0) * 90ms + 240ms); }
+.dr-center { position: absolute; inset: 0; display: grid; place-content: center; justify-items: center; text-align: center; line-height: 1.05; }
+.dr-center b { font-size: max(20px, 13cqi); font-weight: 700; letter-spacing: -0.03em; font-variant-numeric: tabular-nums; }
+.dr-center b small { margin-left: 1px; font-size: 0.5em; }
+.dr-center > span { font-size: 12px; font-weight: 700; letter-spacing: 0.08em; color: var(--ink-2); }
+.dr-legend { flex: 1; min-width: 0; display: grid; gap: 7px; margin: 0; padding: 0; list-style: none; }
+.dr-legend li { display: flex; align-items: center; gap: 8px; font-size: 13px; line-height: 1.3; }
+.lg-dot { flex: none; width: 10px; height: 10px; border-radius: 50%; background: linear-gradient(135deg, var(--c1), var(--c2)); box-shadow: 0 0 0 3px color-mix(in srgb, var(--c1) 20%, transparent); }
+.lg-name { flex: 1; min-width: 0; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; font-weight: 700; }
+.dr-legend b { font-size: 15px; font-variant-numeric: tabular-nums; }
+.dr-legend b small { margin-left: 1px; font-size: 12px; }
+.lg-none { font-size: 12px; color: var(--ink-2); }
+
+/* ---------- 数字のウィジェット ---------- */
+.w-kpi { display: grid; align-content: space-between; gap: 6px; min-height: 124px; padding: 14px; --radius: 24px; }
+.wk-top { display: flex; align-items: center; gap: 8px; min-width: 0; }
+.wk-ico {
+  flex: none;
+  width: 30px;
+  height: 30px;
+  border-radius: 10px;
+  display: grid;
+  place-items: center;
+  color: #fff;
+  background: linear-gradient(140deg, var(--k-a), var(--k-b));
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.6), 0 6px 14px -6px var(--k-a);
+}
+.wk-ico .ico { width: 17px; height: 17px; }
+.wk-top small { overflow: hidden; white-space: nowrap; text-overflow: ellipsis; font-size: 12px; font-weight: 700; color: var(--ink-2); }
+.wk-val { font-size: clamp(30px, 9cqi, 40px); font-weight: 700; line-height: 1.05; letter-spacing: -0.035em; font-variant-numeric: tabular-nums; }
+.wk-val em { margin-left: 3px; font-size: 14px; font-style: normal; font-weight: 700; letter-spacing: 0; color: var(--ink-2); }
+.wk-note { overflow: hidden; white-space: nowrap; text-overflow: ellipsis; font-size: 12px; color: var(--ink-2); }
+.k-today { --k-a: #2a78d6; --k-b: #22b8e6; }
+.k-streak { --k-a: #ff7b39; --k-b: #ff4d6d; }
+.k-rate { --k-a: #11a57c; --k-b: #5cc86e; }
+.k-due { --k-a: #6250d6; --k-b: #b14cff; }
+
+/* ---------- 教科ごと（押すとその教科のホーム） ---------- */
+.w-subj {
+  --radius: 26px;
+  --w-tint: radial-gradient(130% 90% at 0% 0%, color-mix(in srgb, var(--c1) 30%, transparent), transparent 62%),
+    radial-gradient(100% 80% at 100% 110%, color-mix(in srgb, var(--c2) 24%, transparent), transparent 64%);
+  width: 100%;
+  display: grid;
+  align-content: start;
+  gap: 10px;
+  padding: 14px;
+  text-align: left;
+}
+/* 学習中の教科：教科の色の細い輪と光で囲む */
+.w-subj.on { --w-ring: 0 0 0 1.5px color-mix(in srgb, var(--c1) 60%, transparent), 0 14px 30px -14px var(--c1); }
+.ws-top { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+.ws-badge {
+  padding: 2px 10px;
+  border-radius: 999px;
+  font-size: 12px;
+  font-weight: 700;
+  color: #fff;
+  background: linear-gradient(135deg, color-mix(in oklab, var(--c1) 85%, #10163a), color-mix(in oklab, var(--c2) 85%, #10163a));
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.45), 0 4px 12px -5px var(--c1);
+}
+.ws-body { display: flex; align-items: center; justify-content: space-between; gap: 6px; }
+.ws-name { display: grid; min-width: 0; }
+.ws-name b { overflow: hidden; white-space: nowrap; text-overflow: ellipsis; font-size: 16px; line-height: 1.3; }
+.ws-name small { overflow: hidden; white-space: nowrap; text-overflow: ellipsis; font-size: 12px; color: var(--ink-2); }
+.ws-ring { position: relative; flex: none; width: 60px; height: 60px; display: grid; place-items: center; }
+.ws-ring svg { position: absolute; inset: 0; width: 100%; height: 100%; transform: rotate(-90deg); }
+.wr-track { fill: none; stroke: var(--c1); stroke-opacity: 0.2; stroke-width: 6; }
+.wr-arc { fill: none; stroke-width: 6; stroke-linecap: round; transition: stroke-dasharray 1.3s var(--ease); transition-delay: calc(var(--i, 0) * 70ms + 420ms); }
+.ws-ring b { font-size: 15px; font-weight: 700; letter-spacing: -0.02em; font-variant-numeric: tabular-nums; }
+.ws-ring b small { font-size: 12px; }
+.ws-meta { display: flex; flex-wrap: wrap; gap: 2px 10px; font-size: 12px; color: var(--ink-2); font-variant-numeric: tabular-nums; }
+.ws-meta b { color: var(--ink); }
+.ws-due b { color: var(--good-ink); }
+
+/* ---------- 直近14日（教科ごとに色分けして積み上げる） ---------- */
+.w-chart, .w-heat { padding: 16px 16px 14px; }
+.dbars { position: relative; height: 136px; display: grid; grid-template-columns: repeat(14, minmax(0, 1fr)); gap: 3px; align-items: end; margin-top: 18px; border-bottom: 1px solid var(--rule); }
+.dbar-col { position: relative; height: 100%; display: flex; align-items: flex-end; justify-content: center; border-radius: 8px 8px 0 0; transition: background 0.25s; }
+.dbar-col.sel { background: color-mix(in srgb, var(--ink) 7%, transparent); }
+.dbar {
+  display: flex;
+  flex-direction: column-reverse;
+  gap: 1.5px;
+  width: 68%;
+  max-width: 18px;
+  border-radius: 6px 6px 2px 2px;
+  overflow: hidden;
+  transform-origin: bottom;
+  animation: growY 0.9s var(--spring) both;
+  animation-delay: calc(var(--i, 0) * 30ms + 300ms);
+}
+.dbar i { display: block; flex: 1 1 0; min-height: 2px; background: linear-gradient(180deg, var(--c2), var(--c1)); }
+.w-chart .bars-x { grid-template-columns: repeat(14, minmax(0, 1fr)); gap: 3px; }
+.d-legend { display: flex; flex-wrap: wrap; gap: 6px; min-height: 26px; margin-top: 12px; }
+.dl-item { display: inline-flex; align-items: center; gap: 6px; padding: 3px 10px 3px 8px; border-radius: 999px; font-size: 12px; font-weight: 700; background: var(--w-chip); }
+.dl-item i { width: 8px; height: 8px; border-radius: 50%; background: linear-gradient(135deg, var(--c1), var(--c2)); }
+.dl-item b { font-variant-numeric: tabular-nums; }
+.dl-item.zero { color: var(--ink-2); }
+.dl-item.zero i { opacity: 0.35; }
+.dl-empty { font-size: 12px; color: var(--ink-2); }
+
+/* ---------- 学習カレンダー（直近16週。色はその日いちばん解いた教科、濃さは解いた数） ---------- */
+.heat { display: grid; grid-auto-flow: column; grid-template-rows: auto repeat(7, auto); grid-auto-columns: minmax(0, 22px); gap: 3px; justify-content: center; }
+.hm { height: 16px; overflow: visible; white-space: nowrap; font-size: 12px; line-height: 16px; color: var(--ink-2); }
+.hd { display: flex; align-items: center; font-size: 12px; line-height: 1; color: var(--ink-2); }
+.hc { display: block; aspect-ratio: 1; border-radius: 4px; background: var(--w-cell); }
+.hc.l1 { background: color-mix(in srgb, var(--hc) 34%, transparent); }
+.hc.l2 { background: color-mix(in srgb, var(--hc) 58%, transparent); }
+.hc.l3 { background: color-mix(in srgb, var(--hc) 82%, transparent); }
+.hc.l4 { background: var(--hc); box-shadow: 0 0 8px -2px var(--hc); }
+.hc.fut { background: transparent; }
+.hc[data-h] { cursor: pointer; }
+.hc.sel { outline: 2px solid var(--ink); outline-offset: 1px; }
+.heat-foot { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 6px 12px; margin-top: 12px; font-size: 12px; color: var(--ink-2); }
+.heat-scale { --hc: color-mix(in srgb, var(--ink) 75%, transparent); display: inline-flex; align-items: center; gap: 3px; }
+.heat-scale .hc { width: 12px; }
+
+/* ---------- くわしい記録へ・はじめての案内 ---------- */
+.w-link { width: 100%; display: flex; align-items: center; gap: 14px; padding: 12px 16px 12px 12px; text-align: left; --radius: 24px; }
+.w-link .grow { flex: 1; min-width: 0; display: grid; }
+.w-link b { font-size: 15px; }
+.w-link small { font-size: 12px; color: var(--ink-2); }
+.w-welcome { padding: 22px; }
+.w-welcome h3 { margin: 0 0 6px; font-size: 18px; }
+.w-welcome p { margin: 0 0 16px; font-size: 14px; color: var(--ink-2); }

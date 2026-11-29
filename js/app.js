@@ -626,8 +626,10 @@
     ["settings", "設定", "sliders"],
   ];
   const TITLES = Object.fromEntries(NAV.map(([k, t]) => [k, t]));
+  // サイドバーの見出し（答 コタエログ）から開く、全教科のダッシュボード
+  TITLES.dashboard = "ダッシュボード";
   // 問題が無い教科でも開ける画面
-  const OPEN_WHEN_EMPTY = ["home", "records", "settings"];
+  const OPEN_WHEN_EMPTY = ["home", "dashboard", "records", "settings"];
 
   function setTitle(text) {
     if (titleEl.textContent === text) return;
@@ -648,7 +650,10 @@
     // 上のバーの見出し：ホームではアプリ名、ほかの画面では画面名
     setTitle(name === "home" ? "コタエログ" : TITLES[name] || "");
     setBadge("");
-    $$("#drawerNav button").forEach((b) => b.classList.toggle("on", b.dataset.nav === name));
+    $$("#drawer [data-nav]").forEach((b) => b.classList.toggle("on", b.dataset.nav === name));
+    // ダッシュボードの背景（教科の色が移り変わる空）は、開いているあいだだけ動かす
+    if (name === "dashboard") startSky();
+    else stopSky();
     release(false);
     enterAnim();
     scroller.scrollTop = 0;
@@ -674,9 +679,9 @@
     if (!motionPreference.matches) enterTimer = setTimeout(() => view.classList.remove("enter"), 460);
   }
 
+  // サイドバーの見出し（押すとダッシュボード）の下に、全教科の達成度を出す
   function updateDrawerSub() {
-    const c = counts();
-    $("#drawerSub").textContent = SUBJ ? `${SUBJ.name} ・ ${WORDS.length}${L.unit}中 ${c[MASTERED]}${L.unit} 習得` : "問題を読み込んでください";
+    $("#drawerSub").textContent = SUBJECTS.some((s) => s.words.length) ? `全教科 ・ 達成度 ${overallAchievement()}%` : "問題を読み込んでください";
   }
 
   // 上のバーの見出しの下に出す小さな進み具合（「3 / 20」など）
@@ -707,6 +712,8 @@
       $("#drawerSubjBtn").setAttribute("style", subjStyle(SUBJ));
     }
     $("#drawerSubjWrap").hidden = !SUBJECTS.length;
+    // サイドバーの「答」は全教科のダッシュボードの入口なので、全教科の色を混ぜて塗る
+    $("#drawerHome .drawer-logo").style.background = skyMark();
     $("#drawerSubjects").innerHTML = SUBJECTS.map(subjOpt).join("");
     $("#subjMenuBody").innerHTML = `<div class="menu-title">教科</div>${SUBJECTS.map(subjOpt).join("")}`;
     updateDrawerSub();
@@ -1104,7 +1111,7 @@
   }
 
   // ---------- 教科の切り替え ----------
-  function switchSubject(id, x = innerWidth / 2, y = 90) {
+  function switchSubject(id, x = innerWidth / 2, y = 90, page = current) {
     if (!subjectById(id) || id === SID) return;
     saveStudy(); // 今の教科の途中のカード・クイズを残しておく
     useSubject(id);
@@ -1115,7 +1122,7 @@
     listOpts.cat = "all";
     themeWave(x, y);
     renderChrome();
-    go(current);
+    go(page);
     toast(`${SUBJ.name}に切り替えました`);
   }
 
@@ -1251,17 +1258,17 @@
     ["s0", "まだ", "直近3回に正解なし"],
     ["new", "未学習", "まだ解いていない"],
   ];
-  function achievement(list) {
+  function achievement(list, sid = SID) {
     const n = { s3: 0, s2: 0, s1: 0, s0: 0, new: 0 };
     let sum = 0;
     for (const w of list) {
-      const h = String(prog(w.key).h || "");
+      const h = String(progIn(sid, w.key).h || "");
       if (!h) { n.new++; continue; }
       const ok = [...h.slice(-3)].filter((c) => c === "1").length;
       sum += ok;
       n[`s${ok}`]++;
     }
-    return { n, pct: list.length ? Math.round((sum / (list.length * 3)) * 100) : 0 };
+    return { n, sum, total: list.length, pct: list.length ? Math.round((sum / (list.length * 3)) * 100) : 0 };
   }
 
   // ホームの中身（単元の帯の下）。dir があれば、タブを切り替えたときの差し替え（数字と円グラフは前の値から動かす）
@@ -2218,7 +2225,7 @@
   // ほかの端末の記録が入ったら、開いている一覧などを描き直す（カード・クイズの途中や入力中はそのまま）
   function afterRecordsMerged() {
     updateDrawerSub();
-    if (!["home", "list", "weak", "records", "settings"].includes(current) || view.inert || typing()) return;
+    if (!["home", "dashboard", "list", "weak", "records", "settings"].includes(current) || view.inert || typing()) return;
     const y = scroller.scrollTop;
     rerender();
     scroller.scrollTop = y;
@@ -2550,6 +2557,332 @@
     };
   };
 
+  // ============================================================
+  // ダッシュボード（サイドバーの「答 コタエログ」から開く、全教科のまとめ）
+  // ============================================================
+  // 教科の色が順に移り変わる空の上に、ガラスのウィジェットを並べる。
+  // 達成度・習得・復習は、教科ごとに今学習しているテストの問題で数える（ホームと同じ）
+
+  // 全教科の達成度：教科ごとの達成度を、問題の数で重みをつけて平均する
+  function overallAchievement(list = SUBJECTS.map((s) => achievement(s.words, s.id))) {
+    let sum = 0, total = 0;
+    list.forEach((a) => { sum += a.sum; total += a.total; });
+    return total ? Math.round((sum / (total * 3)) * 100) : 0;
+  }
+
+  // 日ごとの解答数と正解数、その日に解いた教科の内訳
+  function dayBuckets() {
+    const map = new Map();
+    for (const e of store.log) {
+      const k = dayKey(e.t);
+      let v = map.get(k);
+      if (!v) map.set(k, (v = { n: 0, ok: 0, by: {} }));
+      v.n++;
+      v.ok += e.ok;
+      v.by[e.s] = (v.by[e.s] || 0) + 1;
+    }
+    return map;
+  }
+  const WEEKDAY = "日月火水木金土";
+  const HEAT_WEEKS = 16; // 学習カレンダーに出す週の数
+
+  // ---------- 教科の色が移り変わる空 ----------
+  // 2枚の層を重ね、上に重ねた層に次の教科の色を塗って、ゆっくり浮かび上がらせる（教科の数だけくり返す）。
+  // どの層も「その教科の2色」を上に、「次の教科」「前の教科」の色を下の隅に置くので、
+  // 移り変わるたびに、次の教科の色が下から上へ流れてくるように見える。空ぜんたいもゆっくり回って漂う（CSS）
+  const SKY_STEP = 6500; // 1教科ぶんの長さ（ミリ秒）
+  const SKY_FADE = 4200; // そのうち、次の教科の色へ移り変わっている時間
+  const skyEl = $("#sky");
+  const sky = { k: 0, top: null, timer: 0, fade: null, on: false };
+  const skyColors = () => (SUBJECTS.length ? SUBJECTS.map((s) => s.color) : FALLBACK_COLORS);
+  const skyAt = (i) => {
+    const c = skyColors();
+    return c[((i % c.length) + c.length) % c.length];
+  };
+  function paintSky(layer, k) {
+    [["--k1", skyAt(k)[0]], ["--k2", skyAt(k)[1]], ["--n1", skyAt(k + 1)[0]], ["--p2", skyAt(k - 1)[1]]]
+      .forEach(([name, color]) => layer.style.setProperty(name, color));
+  }
+  // サイドバーの「答」：小さな空（全教科の色を四隅に置く）
+  const skyMark = () =>
+    `radial-gradient(circle at 18% 16%, ${skyAt(0)[0]}, transparent 64%), radial-gradient(circle at 90% 20%, ${skyAt(1)[0]}, transparent 62%), ` +
+    `radial-gradient(circle at 84% 90%, ${skyAt(2)[0]}, transparent 64%), radial-gradient(circle at 12% 88%, ${skyAt(3)[0]}, transparent 62%), ` +
+    `linear-gradient(135deg, ${skyAt(4)[0]}, ${skyAt(5)[1]})`;
+
+  function startSky() {
+    if (!skyEl.children.length) skyEl.innerHTML = `<i class="sky-layer"></i><i class="sky-layer"></i>`;
+    const [a, b] = skyEl.children;
+    if (!sky.top) {
+      sky.top = a;
+      a.style.opacity = "1";
+      b.style.opacity = "0";
+    }
+    paintSky(sky.top, sky.k); // 問題の更新で教科の色が変わっていても合わせる
+    if (sky.on) return;
+    sky.on = true;
+    nextSky();
+  }
+  function nextSky() {
+    clearTimeout(sky.timer);
+    if (sky.on && !motionPreference.matches && skyColors().length > 1) sky.timer = setTimeout(stepSky, SKY_STEP - SKY_FADE);
+  }
+  function stepSky() {
+    if (!sky.on) return;
+    if (document.hidden) return nextSky(); // 見えていないあいだは進めない
+    const below = sky.top;
+    const above = below === skyEl.children[0] ? skyEl.children[1] : skyEl.children[0];
+    sky.k = (sky.k + 1) % skyColors().length;
+    paintSky(above, sky.k);
+    below.style.zIndex = "1";
+    above.style.zIndex = "2";
+    sky.top = above;
+    const fade = above.animate([{ opacity: 0 }, { opacity: 1 }], { duration: SKY_FADE, easing: "cubic-bezier(.45,.05,.55,.95)", fill: "forwards" });
+    sky.fade = fade;
+    fade.onfinish = () => {
+      above.style.opacity = "1";
+      below.style.opacity = "0";
+      fade.cancel();
+      if (sky.fade === fade) sky.fade = null;
+      nextSky();
+    };
+  }
+  function stopSky() {
+    if (!sky.on) return;
+    sky.on = false;
+    clearTimeout(sky.timer);
+    sky.fade?.finish(); // 移り変わりの途中なら、移り変わったところで止めておく（次に開いたときはその色から）
+  }
+
+  // ダッシュボードの教科を押したら、その教科のホームへ
+  function openSubjectHome(id, x, y) {
+    if (id === SID || !subjectById(id)) return go("home");
+    switchSubject(id, x, y, "home");
+  }
+
+  VIEWS.dashboard = () => {
+    // 同期などで同じ画面を描き直すときは、登場の動きをくり返さず、数字と輪は前の値から動かす
+    const again = !!$(".dash", view);
+    const prev = again ? readCounts(view) : null;
+    const oldArcs = again ? Object.fromEntries($$("[data-arc]", view).map((el) => [el.dataset.arc, el.style.strokeDasharray])) : {};
+    const hasData = DATA.hasData() && SUBJECTS.length > 0;
+    const sums = SUBJECTS.map((s) => {
+      let due = 0;
+      for (const w of s.words) if (isDue(progIn(s.id, w.key))) due++;
+      return { s, a: achievement(s.words, s.id), due, mastered: masteredIn(s) };
+    });
+    const pct = overallAchievement(sums.map((x) => x.a));
+    const sm = summary();
+    const buckets = dayBuckets();
+    const todayBy = buckets.get(dayKey(Date.now()))?.by || {};
+    let order = 0; // ウィジェットが出てくる順番（少しずつ遅らせる）
+    const d = () => `--d:${Math.min(order++, 10) * 55}ms`;
+    // 数字：初めて開いたときは 0 から数え上げる（描き直しは前の数字から）
+    const num = (k, v) => `<span data-k="${esc(k)}" data-count="${v}"${again ? "" : ' data-from="0"'}>${v}</span>`;
+    const arcs = []; // 描いたあとに伸ばす輪 { id, len, C }
+
+    // ---------- 見出し ----------
+    const date = new Intl.DateTimeFormat("ja-JP", { month: "long", day: "numeric", weekday: "short" }).format(new Date());
+    // 見出しの文字は、全教科の色のグラデーションがゆっくり流れる（2周ぶん並べて、1周ずらすとつながる）
+    const tones = skyColors().map((c) => `color-mix(in oklab, ${c[0]} var(--tg-amt), var(--tg-mix))`);
+    const titleGrad = `linear-gradient(90deg, ${[...tones, ...tones, tones[0]].join(", ")})`;
+    const head = `<div class="dash-head">
+        <div class="grow"><small>全教科のダッシュボード</small><h2 class="dash-title" style="--title-grad:${titleGrad}">コタエログ</h2></div>
+        <span class="dash-date">${icon("calendar")}${esc(date)}</span>
+      </div>`;
+
+    // ---------- 全教科の達成度（教科ごとの輪。外側から教科の順） ----------
+    const n = sums.length;
+    const step = n > 1 ? Math.min(17, 62 / (n - 1)) : 0;
+    const sw = (n > 1 ? Math.min(13, step * 0.74) : 13).toFixed(2);
+    const rings = `<section class="widget w-rings" style="${d()}">
+        <div class="w-head"><h3>全教科の達成度</h3><span class="w-note">直近3回の正解から</span></div>
+        <div class="dr-body">
+          <div class="dr-ring">
+            <svg class="dr-svg" viewBox="0 0 220 220" role="img" aria-label="全教科の達成度 ${pct}%（${esc(sums.map(({ s, a }) => `${s.name} ${s.words.length ? `${a.pct}%` : "準備中"}`).join("、"))}）">
+              <defs>${sums.map(({ s }, i) => `<linearGradient id="dash-g${i}" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="${s.color[1]}"/><stop offset="1" stop-color="${s.color[0]}"/></linearGradient>`).join("")}</defs>
+              ${sums.map(({ s, a }, i) => {
+                const r = (100 - i * step).toFixed(2);
+                const C = 2 * Math.PI * r;
+                const len = s.words.length ? (a.pct / 100) * C : 0;
+                if (len > 0) arcs.push({ id: `r${i}`, len, C });
+                return `<circle class="dr-track" cx="110" cy="110" r="${r}" stroke="${s.color[0]}" stroke-width="${sw}"/>` +
+                  (len > 0 ? `<circle class="dr-arc" data-arc="r${i}" cx="110" cy="110" r="${r}" stroke="url(#dash-g${i})" stroke-width="${sw}" style="--i:${i};stroke-dasharray:${oldArcs[`r${i}`] || `0 ${C}`}"/>` : "");
+              }).join("")}
+            </svg>
+            <div class="dr-center"><b>${num("all", pct)}<small>%</small></b><span>全教科</span></div>
+          </div>
+          <ul class="dr-legend">${sums.map(({ s, a }) => `<li style="${subjStyle(s)}"><i class="lg-dot"></i><span class="lg-name">${esc(s.name)}</span>${s.words.length ? `<b>${num(`r-${s.id}`, a.pct)}<small>%</small></b>` : `<span class="lg-none">準備中</span>`}</li>`).join("")}</ul>
+        </div>
+      </section>`;
+
+    // ---------- 数字のウィジェット ----------
+    const due = sums.reduce((t, x) => t + x.due, 0);
+    const dueNames = sums.filter((x) => x.due).map((x) => x.s.name);
+    const kpi = (cls, ico, label, key, value, unit, note) => `<div class="widget w-kpi ${cls}" style="${d()}">
+        <span class="wk-top"><span class="wk-ico">${icon(ico)}</span><small>${label}</small></span>
+        <b class="wk-val">${value === null ? "–" : `${num(key, value)}<em>${unit}</em>`}</b>
+        <span class="wk-note">${note}</span>
+      </div>`;
+    const kpis = `<div class="w-kpis">
+        ${kpi("k-today", "calendar", "今日の解答", "tn", sm.tn, "問", sm.tn ? `正答率 ${rate(sm.tok, sm.tn)}%` : "まだ解いていません")}
+        ${kpi("k-streak", "flame", "連続学習", "streak", sm.streak, "日", sm.tn ? "今日も学習しました" : sm.streak ? `今日解くと${sm.streak + 1}日に` : "今日から始めよう")}
+        ${kpi("k-rate", "target", "正答率", "rate", sm.n ? rate(sm.ok, sm.n) : null, "%", `これまで ${sm.n}問`)}
+        ${kpi("k-due", "refresh", "今日の復習", "due", due, "件", dueNames.length ? `${esc(dueNames.slice(0, 2).join("・"))}${dueNames.length > 2 ? " ほか" : ""}` : "復習はありません")}
+      </div>`;
+
+    // ---------- 教科ごと（押すとその教科のホーム） ----------
+    const subjW = ({ s, a, due: dn, mastered }, i) => {
+      const has = s.words.length > 0;
+      const on = s.id === SID;
+      const u = labelsOf(s).unit;
+      const r = 24, C = 2 * Math.PI * r;
+      const len = has ? (a.pct / 100) * C : 0;
+      if (len > 0) arcs.push({ id: `s${i}`, len, C });
+      const today = todayBy[s.id] || 0;
+      const label = `${s.name}：${has ? `達成度 ${a.pct}%、習得 ${mastered} / ${s.words.length}${u}、今日 ${today}問${dn ? `、復習 ${dn}${u}` : ""}` : "準備中"}${on ? "（学習中の教科）" : ""}。押すとこの教科のホームへ`;
+      return `<button class="widget w-subj press${on ? " on" : ""}" data-dash-subj="${esc(s.id)}" style="${subjStyle(s)};${d()}" aria-label="${esc(label)}">
+          <span class="ws-top"><span class="subj-ini sm">${esc(subjInitial(s))}</span>${on ? `<span class="ws-badge">学習中</span>` : ""}</span>
+          <span class="ws-body">
+            <span class="ws-name"><b>${esc(s.name)}</b><small>${esc(testLabel(s) || (s.kind === "qa" ? "一問一答" : "単語帳"))}</small></span>
+            <span class="ws-ring"><svg viewBox="0 0 60 60" aria-hidden="true"><circle class="wr-track" cx="30" cy="30" r="${r}"/>${len > 0 ? `<circle class="wr-arc" data-arc="s${i}" cx="30" cy="30" r="${r}" stroke="url(#dash-g${i})" style="--i:${i};stroke-dasharray:${oldArcs[`s${i}`] || `0 ${C}`}"/>` : ""}</svg><b>${has ? `${num(`s-${s.id}`, a.pct)}<small>%</small>` : "–"}</b></span>
+          </span>
+          <span class="ws-meta">${has
+            ? `<span>習得 <b>${mastered}</b>/${s.words.length}</span><span>今日 <b>${today}</b>問</span>${dn ? `<span class="ws-due">復習 <b>${dn}</b></span>` : ""}`
+            : "<span>まだ問題がありません</span>"}</span>
+        </button>`;
+    };
+
+    const subjects = `<div class="section-title dash-label" style="${d()}">教科ごと</div><div class="w-subjects">${sums.map(subjW).join("")}</div>`;
+
+    // ---------- 直近14日（教科ごとに色分けして積み上げる） ----------
+    const days = [];
+    const t = new Date();
+    t.setHours(12, 0, 0, 0);
+    t.setDate(t.getDate() - 13);
+    for (let i = 0; i < 14; i++) {
+      const v = buckets.get(dayKey(t)) || { n: 0, ok: 0, by: {} };
+      days.push({ m: t.getMonth() + 1, day: t.getDate(), w: t.getDay(), n: v.n, ok: v.ok, by: v.by, today: i === 13 });
+      t.setDate(t.getDate() + 1);
+    }
+    const max = Math.max(1, ...days.map((x) => x.n));
+    const active = SUBJECTS.filter((s) => days.some((x) => x.by[s.id]));
+    const dayName = (x) => (x.today ? "今日" : `${x.m}/${x.day}（${WEEKDAY[x.w]}）`);
+    const tipText = (x) => `${dayName(x)}　${x.n}問${x.n ? ` ・ 正答率 ${rate(x.ok, x.n)}%` : ""}`;
+    const legend = (x) => (active.length
+      ? active.map((s) => `<span class="dl-item${x.by[s.id] ? "" : " zero"}" style="${subjStyle(s)}"><i></i>${esc(s.name)}<b>${x.by[s.id] || 0}</b></span>`).join("")
+      : `<span class="dl-empty">カードやクイズで解くと、教科ごとに色分けして積み上がります</span>`);
+    const chart = `<section class="widget w-chart" style="${d()}">
+        <div class="w-head"><h3>直近14日</h3><span class="w-note" id="dashTip">${esc(tipText(days[13]))}</span></div>
+        <div class="dbars">
+          <span class="bars-max"><span>${max}問</span></span>
+          ${days.map((x, i) => `<button class="dbar-col${x.today ? " today sel" : ""}" data-i="${i}" aria-label="${esc(tipText(x))}"><span class="dbar" style="height:${x.n ? Math.max(4, (x.n / max) * 100) : 0}%;--i:${i}">${SUBJECTS.filter((s) => x.by[s.id]).map((s) => `<i style="${subjStyle(s)};flex-grow:${x.by[s.id]}"></i>`).join("")}</span></button>`).join("")}
+        </div>
+        <div class="bars-x">${days.map((x, i) => `<span>${x.today ? "今日" : i === 0 || i === 7 ? `${x.m}/${x.day}` : ""}</span>`).join("")}</div>
+        <div class="d-legend" id="dashLegend">${legend(days[13])}</div>
+      </section>`;
+
+    // ---------- 学習カレンダー（直近16週。色はその日いちばん解いた教科） ----------
+    const today = new Date();
+    today.setHours(12, 0, 0, 0);
+    const cal = new Date(today);
+    cal.setDate(cal.getDate() - cal.getDay() - (HEAT_WEEKS - 1) * 7); // 16週前の日曜日
+    const heatDays = [];
+    let heatMax = 0, studied = 0;
+    for (let i = 0; i < HEAT_WEEKS * 7; i++) {
+      const v = cal > today ? null : buckets.get(dayKey(cal)) || { n: 0, ok: 0, by: {} };
+      const top = v && v.n ? SUBJECTS.filter((s) => v.by[s.id]).sort((x, y) => v.by[y.id] - v.by[x.id])[0] || null : null;
+      heatDays.push({ m: cal.getMonth() + 1, day: cal.getDate(), w: cal.getDay(), v, top });
+      if (v && v.n) { heatMax = Math.max(heatMax, v.n); studied++; }
+      cal.setDate(cal.getDate() + 1);
+    }
+    // 月の名前：その月に入った週の上に出す（左端の週は、次の月の名前と重ならないときだけ）
+    const monthOf = (w) => heatDays[w * 7].m;
+    const firstChange = [...Array(HEAT_WEEKS).keys()].find((w) => w > 0 && monthOf(w) !== monthOf(w - 1)) ?? HEAT_WEEKS;
+    const monthLabel = (w) => (w === 0 ? (firstChange >= 3 ? `${monthOf(0)}月` : "") : monthOf(w) !== monthOf(w - 1) ? `${monthOf(w)}月` : "");
+    const heatCell = (x, i) => {
+      if (!x.v) return `<i class="hc fut"></i>`;
+      if (!x.v.n) return `<i class="hc" data-h="${i}"></i>`;
+      const lv = Math.max(1, Math.min(4, Math.ceil((x.v.n / heatMax) * 4)));
+      return `<i class="hc l${lv}" data-h="${i}" style="--hc:${x.top ? x.top.color[0] : "var(--accent)"}"></i>`;
+    };
+    const heatTip = (x) => `${x.m}/${x.day}（${WEEKDAY[x.w]}）　${x.v.n}問${x.top ? ` ・ おもに${x.top.name}` : ""}`;
+    const heatNote = `直近${HEAT_WEEKS}週で${studied}日`;
+    const heat = `<section class="widget w-heat" style="${d()}">
+        <div class="w-head"><h3>学習カレンダー</h3><span class="w-note" id="heatTip">${heatNote}</span></div>
+        <div class="heat" role="img" aria-label="学習カレンダー：${heatNote}学習${heatMax ? `。いちばん多い日は${heatMax}問` : ""}">
+          <span class="hm"></span>${[...WEEKDAY].map((c, i) => `<span class="hd">${i % 2 ? c : ""}</span>`).join("")}
+          ${[...Array(HEAT_WEEKS).keys()].map((w) => `<span class="hm">${monthLabel(w)}</span>${heatDays.slice(w * 7, w * 7 + 7).map((x, k) => heatCell(x, w * 7 + k)).join("")}`).join("")}
+        </div>
+        <div class="heat-foot"><span>色はその日いちばん解いた教科</span><span class="heat-scale">少<i class="hc"></i><i class="hc l1"></i><i class="hc l2"></i><i class="hc l3"></i><i class="hc l4"></i>多</span></div>
+      </section>`;
+
+    const records = `<button class="widget w-link press" data-dash-records style="${d()}"><span class="tile-ico sm">${icon("chart")}</span><span class="grow"><b>くわしい記録</b><small>全教科の解答の履歴・教科ごとの正答率</small></span>${icon("chevR", "chev")}</button>`;
+    const welcome = () => `<section class="widget w-welcome" style="--d:0ms">
+        <h3>問題データを接続しましょう</h3>
+        <p>接続すると、教科ごとの達成度・学習カレンダー・復習の数が、ここにまとめて出ます。</p>
+        <button class="btn press primary" data-go="settings"><span>問題データを接続 ${icon("chevR")}</span></button>
+      </section>`;
+
+    view.innerHTML = `${head}<div class="dash-wrap"><div class="dash${again ? "" : " rise"}">
+        ${hasData ? `${rings}${kpis}${subjects}${chart}${heat}${records}` : `${welcome()}${kpis}${records}`}
+      </div></div>`;
+    if (again) applyFrom(view, prev);
+
+    // 輪を今の割合まで伸ばす（描いた次のフレームで値を変えて、伸びる動きにする）
+    const draw = () => arcs.forEach(({ id, len, C }) => {
+      const el = $(`[data-arc="${id}"]`, view);
+      if (el) el.style.strokeDasharray = `${len} ${C}`;
+    });
+    if (motionPreference.matches) draw();
+    else requestAnimationFrame(() => requestAnimationFrame(draw));
+
+    // グラフ：日を選ぶと、その日の解答数と教科ごとの内訳を出す
+    const pickDay = (col) => {
+      const x = days[Number(col.dataset.i)];
+      if (!x) return;
+      $$(".dbar-col", view).forEach((b) => b.classList.toggle("sel", b === col));
+      $("#dashTip", view).textContent = tipText(x);
+      $("#dashLegend", view).innerHTML = legend(x);
+    };
+    // 学習カレンダー：日を選ぶと、その日の解答数といちばん解いた教科を出す
+    const pickHeat = (cell) => {
+      const x = heatDays[Number(cell.dataset.h)];
+      if (!x || !x.v) return;
+      $$(".hc.sel", view).forEach((c) => c.classList.remove("sel"));
+      cell.classList.add("sel");
+      $("#heatTip", view).textContent = heatTip(x);
+    };
+    $$(".dbar-col", view).forEach((b) => b.addEventListener("pointerenter", (e) => { if (e.pointerType === "mouse") pickDay(b); }));
+    $(".heat", view)?.addEventListener("pointerover", (e) => {
+      const cell = e.pointerType === "mouse" && e.target.closest("[data-h]");
+      if (cell) pickHeat(cell);
+    });
+    view.onclick = (e) => {
+      const subj = e.target.closest("[data-dash-subj]");
+      if (subj) return openSubjectHome(subj.dataset.dashSubj, e.clientX, e.clientY);
+      if (e.target.closest("[data-dash-records]")) {
+        recOpts.scope = "all";
+        return go("records");
+      }
+      const to = e.target.closest("[data-go]");
+      if (to) return go(to.dataset.go);
+      const col = e.target.closest(".dbar-col");
+      if (col) return pickDay(col);
+      const cell = e.target.closest("[data-h]");
+      if (cell) pickHeat(cell);
+    };
+  };
+
+  // パソコン：ウィジェットの上でマウスを動かすと、指す場所のガラスの縁と面に光が集まる
+  view.addEventListener("pointermove", (e) => {
+    if (current !== "dashboard" || e.pointerType !== "mouse") return;
+    const w = e.target.closest(".widget");
+    if (!w) return;
+    const r = w.getBoundingClientRect();
+    w.style.setProperty("--hx", `${Math.round(e.clientX - r.left)}px`);
+    w.style.setProperty("--hy", `${Math.round(e.clientY - r.top)}px`);
+  }, { passive: true });
+
   // 起動時の更新と設定からの更新を一つの要求にまとめる。
   let questionUpdate = null;
   function showUpdateState() {
@@ -2824,7 +3157,7 @@
     drawer.setAttribute("aria-hidden", "false");
     $("#menuBtn").setAttribute("aria-expanded", "true");
     syncOverlayAccess();
-    $("#drawerNav .on")?.focus({ preventScroll: true });
+    $("#drawer [data-nav].on")?.focus({ preventScroll: true });
     drawer.style.transform = "";
     scrim.style.opacity = "";
   }
