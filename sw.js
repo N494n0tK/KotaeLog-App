@@ -5,11 +5,11 @@
 // - Google Fonts：保存した版をすぐ返す。まだ無いときも長くは待たない（文字の読み込みで画面が止まらないように）
 const scope = self.registration.scope;
 const prefix = `kotaelog:${scope}:`;
-const cacheName = prefix + "29";
+const cacheName = prefix + "30";
 // 文字の保存先は版をまたいで使い回す（版を上げても消さない）
 const fontCache = "kotaelog-fonts";
 const shell = [
-  "index.html", "css/style.css?v=27", "js/data.js?v=4", "js/app.js?v=29",
+  "index.html", "css/style.css?v=28", "js/data.js?v=5", "js/sync.js?v=1", "js/app.js?v=30",
   "manifest.webmanifest", "icons/icon.svg", "icons/icon-192.png", "icons/icon-512.png", "icons/apple-touch-icon.png",
 ].map(path => new URL(path, scope).href);
 const index = shell[0];

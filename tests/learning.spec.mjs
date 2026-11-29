@@ -447,6 +447,206 @@ test("上のバーの画面名は、よくある iPhone の幅で切れない", 
   }
 });
 
+// 新しい端末（別のブラウザの保存領域）を用意して開く
+async function newDevice(browser, baseURL, { mobile = true, store = { settings: { cardShuffle: false } }, token = "", route } = {}) {
+  const context = await browser.newContext({
+    baseURL, serviceWorkers: "block", colorScheme: "dark",
+    ...(mobile ? { viewport: { width: 375, height: 667 }, hasTouch: true, isMobile: true } : { viewport: { width: 1280, height: 800 } }),
+  });
+  await context.route("https://fonts.googleapis.com/**", r => r.fulfill({ contentType: "text/css", body: "" }));
+  if (route) await context.route("https://api.github.com/**", route);
+  await context.addInitScript(({ subjects, store, token }) => {
+    if (localStorage.getItem("kotaelog.data.v1")) return;
+    localStorage.setItem("kotaelog.data.v1", JSON.stringify({ subjects, fetchedAt: Date.now() }));
+    localStorage.setItem("kotaelog.store.v1", JSON.stringify(store));
+    if (token) localStorage.setItem("kotaelog.token", token);
+  }, { subjects, store, token });
+  const page = await context.newPage();
+  await page.goto("/");
+  await expect(page.locator(".hero-range")).toContainText("現代国語");
+  return { context, page };
+}
+const savedStore = page => page.evaluate(() => JSON.parse(localStorage.getItem("kotaelog.store.v1")));
+
+// GitHub の Gist API のまね（test-token だけを通す。問題データの取得は 404）
+function fakeGists() {
+  const gists = new Map();
+  let next = 1;
+  const handler = async route => {
+    const req = route.request();
+    const url = new URL(req.url());
+    if (req.headers()["authorization"] !== "Bearer test-token") return route.fulfill({ status: 401, json: { message: "Bad credentials" } });
+    const method = req.method();
+    if (url.pathname === "/gists" && method === "GET") {
+      return route.fulfill({ json: [...gists.values()].map(g => ({ id: g.id, created_at: g.created_at, files: Object.fromEntries(Object.keys(g.files).map(n => [n, { filename: n }])) })) });
+    }
+    if (url.pathname === "/gists" && method === "POST") {
+      const body = req.postDataJSON();
+      const id = `g${next}`;
+      gists.set(id, { id, created_at: new Date(Date.now() + next++).toISOString(), public: body.public, files: body.files });
+      return route.fulfill({ status: 201, json: { id } });
+    }
+    const m = /^\/gists\/([^/]+)$/.exec(url.pathname);
+    const g = m && gists.get(m[1]);
+    if (g && method === "GET") {
+      return route.fulfill({ json: { id: g.id, files: Object.fromEntries(Object.entries(g.files).map(([n, f]) => [n, { filename: n, content: f.content, truncated: false }])) } });
+    }
+    if (g && method === "PATCH") { Object.assign(g.files, req.postDataJSON().files); return route.fulfill({ json: { id: g.id } }); }
+    return route.fulfill({ status: 404, json: { message: "Not Found" } });
+  };
+  const content = () => JSON.parse([...gists.values()][0].files["kotaelog-records.json"].content);
+  return { gists, handler, content };
+}
+
+test("学習記録のまとめ方：両方の解答を残し、新しい進み具合・リセット・取り消しを守る", async ({ page }) => {
+  await openHome(page);
+  const result = await page.evaluate(() => {
+    const S = window.KOTAE_SYNC;
+    const e = (t, s, w, ok) => ({ t, s, w, ok, m: "c" });
+    const local = { progress: { jp: { 風: { s: 2, t: 200 }, 月: { s: 1, t: 100 } } }, log: [e(1, "jp", "風", 1), e(2, "jp", "月", 0)] };
+    const remote = {
+      progress: { jp: { 月: { s: 2, t: 300 }, 星: { s: 1, t: 50 } }, art: { 月: { s: 2, t: 10 } } },
+      log: [e(2, "jp", "月", 0), e(3, "jp", "星", 1), e(5, "art", "月", 1), e(25, "art", "月", 1)],
+      resets: { art: 20 },
+      dropped: [S.idOf(e(3, "jp", "星", 1))],
+    };
+    const m = S.merge(local, remote);
+    return {
+      log: m.log.map(x => `${x.t}:${x.s}:${x.w}`),
+      jp: Object.fromEntries(Object.entries(m.progress.jp).map(([k, v]) => [k, v.s])),
+      art: m.progress.art ?? null,
+      symmetric: S.signature(m) === S.signature(S.merge(remote, local)),
+      idempotent: S.signature(m) === S.signature(S.merge(m, remote)),
+    };
+  });
+  expect(result).toEqual({
+    log: ["1:jp:風", "2:jp:月", "25:art:月"], // 重複・取り消し・リセット前の解答は除く
+    jp: { 風: 2, 月: 2, 星: 1 }, // 問題ごとに新しい方
+    art: null, // リセットより前の進み具合は除く
+    symmetric: true,
+    idempotent: true,
+  });
+});
+
+test("同じトークンを入れたスマホとパソコンで学習記録がそろい、リセットも伝わる", async ({ browser, baseURL }) => {
+  const fake = fakeGists();
+  const now = Date.now();
+  const phone = await newDevice(browser, baseURL, { token: "test-token", route: fake.handler, store: {
+    progress: { jp: { 風: { s: 2, ok: 1, ng: 0, streak: 1, t: now - 5000 } } },
+    log: [{ t: now - 5000, s: "jp", w: "風", ok: 1, m: "c" }], settings: {} } });
+  const pc = await newDevice(browser, baseURL, { mobile: false, token: "test-token", route: fake.handler, store: {
+    progress: { jp: { 月: { s: 1, ok: 0, ng: 1, streak: 0, t: now - 4000 } } },
+    log: [{ t: now - 4000, s: "jp", w: "月", ok: 0, m: "q" }], settings: {} } });
+  try {
+    // スマホで始める → 非公開の Gist ができる
+    await nav(phone.page, "settings");
+    await phone.page.locator('[data-act="sync-on"]').tap();
+    await expect(phone.page.locator("#syncState")).toContainText("最終同期");
+    expect(fake.gists.size).toBe(1);
+    expect([...fake.gists.values()][0].public).toBe(false);
+
+    // パソコン（広い画面。サイドバーから設定へ）で始める → スマホの記録と合わさる
+    await pc.page.locator('#drawerNav [data-nav="settings"]').click();
+    await pc.page.locator('[data-act="sync-on"]').click();
+    await expect(pc.page.locator("#syncState")).toContainText("最終同期");
+    expect(fake.gists.size).toBe(1);
+    let p = (await savedStore(pc.page)).progress.jp;
+    expect([p["風"]?.s, p["月"]?.s]).toEqual([2, 1]);
+    expect(fake.content().log).toHaveLength(2);
+
+    // スマホでもう一度そろえる → パソコンの記録が入る
+    await phone.page.locator('[data-act="sync-now"]').tap();
+    await expect.poll(async () => (await savedStore(phone.page)).progress.jp["月"]?.s).toBe(1);
+
+    // パソコンでリセット → スマホにも伝わる（ほかの端末から記録が戻ってこない）
+    pc.page.on("dialog", dialog => dialog.accept());
+    await pc.page.locator('[data-act="reset-subj"]').click();
+    await pc.page.locator('[data-act="sync-now"]').click();
+    await expect(pc.page.locator("#toast")).toContainText("同期しました");
+    await phone.page.locator('[data-act="sync-now"]').tap();
+    // 前の「同期しました」の表示が残っているので、保存された記録が変わるのを待つ
+    await expect.poll(async () => (await savedStore(phone.page)).progress.jp ?? {}).toEqual({});
+    expect((await savedStore(phone.page)).log.filter(e => e.s === "jp")).toEqual([]);
+  } finally {
+    await phone.context.close();
+    await pc.context.close();
+  }
+});
+
+test("Gists の権限がないトークンでは同期を始めず、理由を出す", async ({ browser, baseURL }) => {
+  const denied = route => route.fulfill({ status: 403, json: { message: "Resource not accessible by personal access token" } });
+  const phone = await newDevice(browser, baseURL, { token: "test-token", route: denied });
+  try {
+    await nav(phone.page, "settings");
+    await phone.page.locator('[data-act="sync-on"]').tap();
+    await expect(phone.page.locator("#syncMsg")).toContainText("Gists");
+    await expect(phone.page.locator('[data-act="sync-on"]')).toBeVisible();
+  } finally {
+    await phone.context.close();
+  }
+});
+
+test("学習記録をファイルに書き出して、別の端末で読み込める", async ({ page, browser, baseURL }) => {
+  await openHome(page);
+  await page.locator('[data-go="cards"]').tap();
+  await page.locator('[data-act="start"]').tap();
+  await page.locator('[data-ans="1"]').tap();
+  await expect(page.locator("#topBadge")).toHaveText("2 / 5");
+  await nav(page, "settings");
+  const [download] = await Promise.all([page.waitForEvent("download"), page.locator('[data-act="export"]').tap()]);
+  expect(download.suggestedFilename()).toMatch(/^kotaelog-records-\d{8}\.json$/);
+  const file = await download.path();
+
+  const other = await newDevice(browser, baseURL);
+  try {
+    await nav(other.page, "settings");
+    await other.page.locator("#importFile").setInputFiles(file);
+    await expect(other.page.locator("#toast")).toContainText("1 件追加");
+    expect((await savedStore(other.page)).progress.jp["風"].s).toBe(2);
+  } finally {
+    await other.context.close();
+  }
+});
+
+test("パソコンの広い画面ではサイドバーをいつも出し、キーボードでクイズに答えられる", async ({ browser, baseURL }) => {
+  const pc = await newDevice(browser, baseURL, { mobile: false });
+  const { page } = pc;
+  try {
+    await expect(page.locator("#drawer")).toBeVisible();
+    await expect(page.locator("#menuBtn")).toBeHidden();
+    expect(await page.locator("#drawer").evaluate(d => d.inert)).toBe(false);
+    await page.locator('#drawerNav [data-nav="quiz"]').click();
+    await expect(page.locator("#view")).toHaveAttribute("data-page", "quiz");
+    expect(await page.locator("#view").evaluate(v => v.inert)).toBe(false);
+    await page.locator('[data-count-opt="5"]').click();
+    await page.locator('[data-act="start"]').click();
+    await page.keyboard.press("1");
+    await expect(page.locator("#fb .fb-head")).toBeVisible();
+    await page.keyboard.press("Enter");
+    await expect(page.locator("#topBadge")).toHaveText("Q 2 / 5");
+    await page.keyboard.press("0");
+    await expect(page.locator("#fb .fb-head")).toContainText("わからない");
+
+    // 詳細は下から出るシートではなく、画面の中央に出る
+    await page.locator('#drawerNav [data-nav="list"]').click();
+    await page.locator("#wordList [data-word]").first().click();
+    await expect(page.locator("#sheet")).toBeFocused();
+    await page.waitForTimeout(500);
+    const box = await page.locator("#sheet").boundingBox();
+    expect(box.y).toBeGreaterThan(40);
+    expect(800 - (box.y + box.height)).toBeGreaterThan(40);
+    await page.keyboard.press("Escape");
+
+    // 狭くすると、サイドバーは引き出し式に戻る
+    await page.setViewportSize({ width: 390, height: 800 });
+    await expect(page.locator("#menuBtn")).toBeVisible();
+    // 幅が変わった知らせ（matchMedia の change）は、表示が切り替わった少しあとに届く
+    await expect.poll(() => page.locator("#drawer").evaluate(d => d.inert)).toBe(true);
+  } finally {
+    await pc.context.close();
+  }
+});
+
 test.describe("オフライン起動", () => {
   test.use({ serviceWorkers: "allow" });
   test("初回のインストール後にオフラインで開き直せる", async ({ page }) => {
