@@ -1768,6 +1768,10 @@
   });
   const endSwipe = (e) => {
     if (!swipe || e.pointerId !== swipe.id) return;
+    // 指で触れると、触れた要素（カードの文字など）がブラウザによって自動で指をつかまえる。
+    // カードがつかみ直したときにその要素へ届く lostpointercapture は、払い終わりではないので無視する
+    // （カード自身が指を手放したときだけ終える）
+    if (e.type === "lostpointercapture" && e.target !== swipe.flip) return;
     const s = swipe;
     swipe = null;
     if (!s.on) return;

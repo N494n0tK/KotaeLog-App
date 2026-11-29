@@ -330,6 +330,33 @@ test("暗記カードは左右に払って判定でき、カードの上で払�
   expect(dragging).toEqual({ onCard: false, fromEdge: true });
 });
 
+test("指で払っても判定できる（タッチ）", async ({ page, context, browserName }) => {
+  // マウスと違い、タッチでは触れた要素がブラウザによって自動で指をつかまえる（暗黙のキャプチャ）。
+  // 本物のタッチ操作は Chromium の CDP でだけ再現できる
+  test.skip(browserName !== "chromium", "本物のタッチ操作は Chromium でだけ再現できる");
+  await openHome(page);
+  await page.locator('[data-go="cards"]').tap();
+  await page.locator('[data-act="start"]').tap();
+  const cdp = await context.newCDPSession(page);
+  const swipe = async (from, to) => {
+    const box = await page.locator("#flip").boundingBox();
+    const y = box.y + box.height / 2;
+    await cdp.send("Input.dispatchTouchEvent", { type: "touchStart", touchPoints: [{ x: box.x + from, y }] });
+    for (let i = 1; i <= 8; i++) {
+      await cdp.send("Input.dispatchTouchEvent", { type: "touchMove", touchPoints: [{ x: box.x + from + ((to - from) * i) / 8, y }] });
+    }
+    await cdp.send("Input.dispatchTouchEvent", { type: "touchEnd", touchPoints: [] });
+  };
+  await swipe(100, 330);
+  await expect(page.locator("#topBadge")).toHaveText("2 / 5");
+  await expect(page.locator("#tallyK")).toHaveText("1");
+  await page.waitForTimeout(250); // 連打とみなされない間をあける
+  await swipe(260, 30);
+  await expect(page.locator("#topBadge")).toHaveText("3 / 5");
+  await expect(page.locator("#tallyU")).toHaveText("1");
+  await expect(page.locator("#menuBtn")).toHaveAttribute("aria-expanded", "false");
+});
+
 test("途中のカードは、開き直しても教科を切り替えて戻っても続きから出る", async ({ page }) => {
   await openHome(page);
   await page.locator('[data-go="cards"]').tap();
