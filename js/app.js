@@ -157,7 +157,9 @@
   const STATUS_LABEL = ["未学習", "学習中", "覚えた"];
   const STATUS_CLASS = ["c-new", "c-learning", "c-mastered"];
 
-  let store = { progress: {}, log: [], settings: { quizCount: 10, quizMode: "mix", cardMode: "w2m", cardFilter: "all", cardShuffle: true, subject: "", units: {} } };
+  // resets：教科ごと（"*" は全教科）に学習記録をリセットした時刻。dropped：1枚戻るで取り消した解答の ID。
+  // どちらも、ほかの端末と同期したときに消した記録が戻ってこないようにするため
+  let store = { progress: {}, log: [], resets: {}, dropped: [], settings: { quizCount: 10, quizMode: "mix", cardMode: "w2m", cardFilter: "all", cardShuffle: true, subject: "", units: {} } };
   try {
     let saved = JSON.parse(localStorage.getItem(STORE_KEY));
     if (!saved) {
@@ -167,6 +169,8 @@
     if (saved && typeof saved === "object") {
       store.progress = saved.progress && typeof saved.progress === "object" ? saved.progress : {};
       store.log = Array.isArray(saved.log) ? saved.log : [];
+      store.resets = saved.resets && typeof saved.resets === "object" ? saved.resets : {};
+      store.dropped = Array.isArray(saved.dropped) ? saved.dropped : [];
       store.settings = Object.assign(store.settings, saved.settings || {});
     }
   } catch (_) { /* 保存領域が使えない環境ではメモリのみ */ }
@@ -192,6 +196,9 @@
     reportedSaveFailure = false;
     return true;
   };
+  // 学習記録（進み具合・解答の履歴）が変わったときに呼ぶ。中身は同期のしくみがあとで入れる
+  let recordsChanged = () => {};
+
   // 進み具合は問題のキー（w.key）ごと
   const progMap = (sid = SID) => store.progress[sid] || (store.progress[sid] = {});
   const progIn = (sid, key) => progMap(sid)[key] || { s: NEW, ok: 0, ng: 0, streak: 0, star: false };
@@ -199,6 +206,7 @@
   const setProg = (key, patch) => {
     progMap()[key] = Object.assign({}, prog(key), patch, { t: Date.now() });
     save();
+    recordsChanged();
   };
   const statusOf = (key) => prog(key).s || NEW;
   const isWeak = (key) => {
@@ -523,6 +531,8 @@
     chevD: '<path d="m6.5 9.5 5.5 5.5 5.5-5.5"/>',
     checkc: '<circle cx="12" cy="12" r="8.5"/><path d="m8.4 12.3 2.5 2.5 4.8-5.1"/>',
     undo: '<path d="M9 14 4.5 9.5 9 5"/><path d="M4.5 9.5H14a5.5 5.5 0 0 1 0 11h-3"/>',
+    devices: '<rect x="2.5" y="5" width="13" height="9.5" rx="1.6"/><path d="M1.5 18h15"/><rect x="17.5" y="8.5" width="5" height="10.5" rx="1.4"/>',
+    file: '<path d="M6.5 3.5h7.5l4 4v13h-11.5z"/><path d="M14 3.5v4h4"/><path d="M9.5 13h5M9.5 16.5h5"/>',
   };
   const icon = (name, cls = "") =>
     `<svg class="ico ${cls}" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${ICON[name] || ""}</svg>`;
@@ -1521,7 +1531,8 @@
         <button class="btn glass press tint-good" data-ans="1"><span>${icon("check")}覚えた</span></button>
       </div>
       <div class="study-tally"><span><i class="dot c-mastered"></i>覚えた <b id="tallyK">${deck.known}</b></span><span><i class="dot c-learning"></i>まだ <b id="tallyU">${deck.unknown}</b></span></div>
-      <p class="swipe-note">カードを右へ払うと「覚えた」、左へ払うと「まだ」</p>`;
+      <p class="swipe-note">カードを右へ払うと「覚えた」、左へ払うと「まだ」</p>
+      <p class="key-hint"><kbd>Space</kbd> めくる ・ <kbd>→</kbd> 覚えた ・ <kbd>←</kbd> まだ ・ <kbd>Backspace</kbd> 1枚戻る</p>`;
     bindCardStudy();
     requestAnimationFrame(preloadNext);
   }
@@ -1673,11 +1684,13 @@
     }
     deck.hist.pop();
     const star = !!prog(h.key).star;
-    if (h.prev || star) progMap()[h.key] = { ...h.prev, star };
-    else delete progMap()[h.key];
+    // ほかの端末と同期しても取り消しが戻らないように、進み具合は今の時刻で書き戻し、取り消した解答の ID を残す
+    progMap()[h.key] = { ...(h.prev || { s: NEW, ok: 0, ng: 0, streak: 0 }), star, t: Date.now() };
     store.log.splice(index, 1);
+    store.dropped = [window.KOTAE_SYNC.idOf(h.entry), ...store.dropped].slice(0, 500);
     if (h.evicted && h.firstRetained === store.log[0]) store.log.unshift(h.evicted);
     save();
+    recordsChanged();
     deck.lastAnswerAt = -Infinity;
     deck.i = h.i;
     if (h.known) deck.known--;
@@ -1768,6 +1781,10 @@
   });
   const endSwipe = (e) => {
     if (!swipe || e.pointerId !== swipe.id) return;
+    // 指で触れると、触れた要素（カードの文字など）がブラウザによって自動で指をつかまえる。
+    // カードがつかみ直したときにその要素へ届く lostpointercapture は、払い終わりではないので無視する
+    // （カード自身が指を手放したときだけ終える）
+    if (e.type === "lostpointercapture" && e.target !== swipe.flip) return;
     const s = swipe;
     swipe = null;
     if (!s.on) return;
@@ -1887,6 +1904,25 @@
     return { w, mode, options: shuffle(options), answered: null };
   }
 
+  // パソコンのキーボードでも：1〜4 で選ぶ、0 か ? でわからない、答えたあとは Enter・→・スペースで次へ
+  document.addEventListener("keydown", (e) => {
+    if (current !== "quiz" || !quizActive() || sheetOpen() || isOpen() || subjMenuOpen()) return;
+    if (e.repeat || e.altKey || e.ctrlKey || e.metaKey || e.isComposing || e.target.closest?.("input, textarea, select, [contenteditable=true]")) return;
+    const q = quiz.qs[quiz.i];
+    if (q.answered === null) {
+      const n = Number(e.key);
+      if (Number.isInteger(n) && n >= 1 && n <= q.options.length) { e.preventDefault(); answerQuiz(n - 1); }
+      else if (e.key === "0" || e.key === "?") { e.preventDefault(); answerQuiz(-1); }
+    } else if (e.key === "Enter" || e.key === " " || e.key === "ArrowRight") {
+      // ボタンにフォーカスがあるときの Enter・スペースは、そのボタンを押す動きに任せる
+      if (e.key !== "ArrowRight" && e.target.closest?.("button, a")) return;
+      e.preventDefault();
+      quiz.i++;
+      saveStudy();
+      renderQuestion();
+    }
+  });
+
   // label：範囲の代わりに出す名前（苦手・間違えた問題など）
   function startQuiz(words, label = "") {
     if (!words.length) return toast(`出題できる${L.noun}がありません`);
@@ -1925,6 +1961,7 @@
         ${q.options.map((o, i) => `<button class="opt surface press ${isW2M ? "" : "serif"}" data-opt="${i}"><span class="no">${i + 1}</span><span>${esc(isW2M ? o.meaning : o.word)}</span></button>`).join("")}
       </div>
       <div class="skip-row"><button class="text-btn press" data-act="skip">${icon("quiz")}わからない</button></div>
+      <p class="key-hint"><kbd>1</kbd>〜<kbd>4</kbd> 選ぶ ・ <kbd>0</kbd> わからない ・ <kbd>Enter</kbd> 次へ</p>
       <div id="fb"></div>`;
     stagger(view);
     // 開き直したときなど、答えたあとの問題はその状態で出す
@@ -2111,6 +2148,167 @@
   // 裏に回るとき（そのまま終了されることがある）に、閉じた時刻を残す
   document.addEventListener("visibilitychange", () => { if (document.visibilityState === "hidden") saveStudy(); });
   window.addEventListener("pagehide", () => saveStudy());
+
+  // ============================================================
+  // 端末どうしで学習記録をそろえる（GitHub の非公開 Gist。js/sync.js）
+  // ============================================================
+  // 記録が変わったら少し待ってからまとめて送る。アプリを閉じるとき・戻ったとき・起動したときにもそろえる
+  const SYNC = window.KOTAE_SYNC;
+  const SYNC_KEY = "kotaelog.sync.v1";
+  const SYNC_DELAY = 45e3; // 記録が変わってから送るまで待つ時間（ミリ秒）
+  const SYNC_STALE = 60e3; // 画面に戻ったとき、これより前に同期していたら取りに行く
+  const sync = { on: false, gistId: "", at: 0, dirty: false, error: "" };
+  try { Object.assign(sync, JSON.parse(localStorage.getItem(SYNC_KEY)) || {}); } catch (_) { /* 保存領域が使えない */ }
+  let syncing = null; // 同期の途中（Promise）
+  let syncTimer = 0;
+  let changeCount = 0; // 同期の途中に記録が変わったかを見分ける
+  const saveSync = () => { try { localStorage.setItem(SYNC_KEY, JSON.stringify(sync)); } catch (_) {} };
+  const recordsOf = () => ({ progress: store.progress, log: store.log, resets: store.resets, dropped: store.dropped });
+  function useRecords(r) {
+    store.progress = r.progress;
+    store.log = r.log;
+    store.resets = r.resets;
+    store.dropped = r.dropped;
+    save();
+  }
+
+  recordsChanged = () => {
+    changeCount++;
+    if (!sync.on) return;
+    if (!sync.dirty) { sync.dirty = true; saveSync(); }
+    clearTimeout(syncTimer);
+    syncTimer = setTimeout(() => syncNow(), SYNC_DELAY);
+  };
+
+  // ほかの端末の記録が入ったら、開いている一覧などを描き直す（カード・クイズの途中や入力中はそのまま）
+  function afterRecordsMerged() {
+    updateDrawerSub();
+    if (!["home", "list", "weak", "records", "settings"].includes(current) || view.inert || typing()) return;
+    const y = scroller.scrollTop;
+    rerender();
+    scroller.scrollTop = y;
+  }
+
+  function syncNow({ manual = false } = {}) {
+    if (!sync.on || !DATA.hasToken()) return Promise.resolve();
+    if (syncing) return syncing;
+    clearTimeout(syncTimer);
+    const startCount = changeCount;
+    syncing = (async () => {
+      showSyncState(true);
+      try {
+        const token = DATA.token();
+        let id = sync.gistId;
+        let remote = id ? await SYNC.readGist(id, token) : null;
+        if (!remote) {
+          // まだ無い・消えていた：同じトークンのほかの端末が作ったものを探す
+          id = await SYNC.findGist(token);
+          remote = id ? await SYNC.readGist(id, token) : null;
+        }
+        const local = recordsOf();
+        const merged = SYNC.merge(local, remote && remote.records, MAX_LOG);
+        const mergedSig = SYNC.signature(merged);
+        if (mergedSig !== SYNC.signature(local)) {
+          useRecords(merged);
+          afterRecordsMerged();
+        }
+        if (!remote) id = await SYNC.createGist(token, merged);
+        else if (mergedSig !== SYNC.signature(remote.records)) await SYNC.writeGist(id, token, merged);
+        Object.assign(sync, { gistId: id, at: Date.now(), error: "", dirty: changeCount !== startCount });
+        if (manual) toast("同期しました");
+      } catch (error) {
+        sync.error = error.message;
+        if (manual) toast(error.message);
+      } finally {
+        saveSync();
+        syncing = null;
+        showSyncState(false);
+        // 同期の途中に記録が変わっていたら、少し待ってからもう一度
+        if (sync.on && sync.dirty && !sync.error) recordsChanged();
+      }
+    })();
+    return syncing;
+  }
+
+  // 設定画面の「同期」の表示を今の状態に合わせる
+  function showSyncState(busy = !!syncing) {
+    if (current !== "settings") return;
+    const state = $("#syncState", view);
+    if (state) {
+      state.classList.toggle("error", !busy && !!sync.error);
+      state.textContent = busy ? "同期中…"
+        : sync.error ? sync.error
+        : sync.at ? `最終同期：${new Date(sync.at).toLocaleString("ja-JP", { month: "numeric", day: "numeric", hour: "2-digit", minute: "2-digit" })}`
+        : "まだ同期していません";
+    }
+    $$("[data-act=sync-now], [data-act=sync-on]", view).forEach((b) => { b.disabled = busy; });
+  }
+
+  async function startSync() {
+    if (!DATA.hasToken()) return toast("先にトークンを入れてください");
+    Object.assign(sync, { on: true, error: "", dirty: true });
+    saveSync();
+    rerender();
+    await syncNow();
+    if (sync.error) {
+      // 始められなかったら元に戻し、理由を出す
+      const reason = sync.error;
+      Object.assign(sync, { on: false, dirty: false });
+      saveSync();
+      if (current === "settings") {
+        rerender();
+        const msg = $("#syncMsg", view);
+        if (msg) { msg.hidden = false; msg.textContent = reason; }
+      } else toast(reason);
+      return;
+    }
+    toast("同期をはじめました。ほかの端末でも同じトークンで「同期をはじめる」を押すと、記録がそろいます");
+  }
+
+  function stopSync() {
+    clearTimeout(syncTimer);
+    Object.assign(sync, { on: false, dirty: false, error: "" });
+    saveSync();
+    toast("この端末の同期をやめました（端末の記録はそのまま残ります）");
+    rerender();
+  }
+
+  // ---------- ファイルに書き出す・読み込む（同期を使わずに記録を持ち運ぶ） ----------
+  function exportRecords() {
+    const blob = new Blob([JSON.stringify(SYNC.pack(recordsOf()))], { type: "application/json" });
+    const url = URL.createObjectURL(blob);
+    const d = new Date();
+    const a = document.createElement("a");
+    a.href = url;
+    a.download = `kotaelog-records-${d.getFullYear()}${String(d.getMonth() + 1).padStart(2, "0")}${String(d.getDate()).padStart(2, "0")}.json`;
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+    setTimeout(() => URL.revokeObjectURL(url), 10000);
+    toast("学習記録を書き出しました");
+  }
+
+  async function importRecords(file) {
+    let records;
+    try {
+      records = SYNC.unpack(JSON.parse(await file.text()));
+    } catch (error) {
+      return toast(error.status === -1 ? error.message : "読み込めませんでした。コタエログで書き出した .json ファイルを選んでください");
+    }
+    const before = new Set(store.log.map(SYNC.idOf));
+    useRecords(SYNC.merge(recordsOf(), records, MAX_LOG));
+    recordsChanged();
+    const added = store.log.filter((e) => !before.has(SYNC.idOf(e))).length;
+    afterRecordsMerged();
+    toast(`読み込みました（解答の履歴を ${added} 件追加）`);
+  }
+
+  document.addEventListener("visibilitychange", () => {
+    if (!sync.on) return;
+    if (document.visibilityState === "hidden") { if (sync.dirty) syncNow(); }
+    else if (Date.now() - sync.at > SYNC_STALE) syncNow();
+  });
+  window.addEventListener("online", () => { if (sync.on && sync.dirty) syncNow(); });
 
   // ---------- 一覧 ----------
   const listOpts = { q: "", cat: "all", st: "all", sort: "no" };
@@ -2370,6 +2568,19 @@
     }
   }
 
+  // パソコンの Chrome・Edge などでは、アプリとしてインストールできる（設定にボタンを出す）
+  let installPrompt = null;
+  window.addEventListener("beforeinstallprompt", (e) => {
+    e.preventDefault();
+    installPrompt = e;
+    if (current === "settings" && !typing()) rerender();
+  });
+  window.addEventListener("appinstalled", () => {
+    installPrompt = null;
+    toast("アプリとしてインストールしました");
+    if (current === "settings" && !typing()) rerender();
+  });
+
   // ---------- 設定 ----------
   VIEWS.settings = () => {
     const at = DATA.fetchedAt();
@@ -2409,8 +2620,32 @@
                <input aria-label="GitHub 読み取り用トークン" id="tokenIn" type="password" placeholder="github_pat_…" autocomplete="off" autocapitalize="off" spellcheck="false" enterkeyhint="done">
              </label>
              <button class="btn press primary block" data-act="save" style="margin-top:10px"><span>保存して読み込む</span></button>
-             <p style="margin-top:12px">トークンの作り方：GitHub の <a href="https://github.com/settings/personal-access-tokens/new" target="_blank" rel="noopener">Fine-grained token の作成画面</a> で、Repository access を「Only select repositories → ${esc(DATA.repo.split("/")[1])}」、Permissions の Contents を「Read-only」にして作成します。トークンはこの端末の中にだけ保存されます。</p>`}
+             <p style="margin-top:12px">トークンの作り方：GitHub の <a href="https://github.com/settings/personal-access-tokens/new" target="_blank" rel="noopener">Fine-grained token の作成画面</a> で、Repository access を「Only select repositories → ${esc(DATA.repo.split("/")[1])}」、Permissions の Contents を「Read-only」にして作成します。スマホとパソコンで記録をそろえるときは、Account permissions の Gists も「Read and write」にします。トークンはこの端末の中にだけ保存されます。</p>`}
         <p id="dataMsg" role="status" style="margin:10px 0 0" hidden></p>
+      </div>
+      <div class="surface setting" id="syncCard">
+        <h3>${icon("devices")}スマホとパソコンで記録をそろえる</h3>
+        <p>同じトークンを入れた端末どうしで、学習記録（進み具合・チェック・解答の履歴）を自動でそろえます。記録はあなたの GitHub の非公開の Gist に保存します。教科やテストの選び方などの設定は端末ごとです。</p>
+        ${!DATA.hasToken()
+          ? `<p class="sync-note">先に上の「問題データ」でトークンを入れてください。</p>`
+          : sync.on
+            ? `<p class="sync-state" id="syncState" role="status"></p>
+               <div class="btn-row" style="margin-top:0">
+                 <button class="btn primary press" data-act="sync-now"><span>${icon("refresh")}今すぐ同期</span></button>
+                 <button class="btn glass press" data-act="sync-off"><span>同期をやめる</span></button>
+               </div>`
+            : `<button class="btn primary block press" data-act="sync-on"><span>${icon("devices")}同期をはじめる</span></button>
+               <p class="sync-note">トークンに Gists の権限が要ります。GitHub の <a href="https://github.com/settings/personal-access-tokens" target="_blank" rel="noopener">トークンの一覧</a> から今のトークンを開いて「Edit」を押し、Account permissions の Gists を「Read and write」にしてから押してください。パソコンでも同じトークンを入れて押すと、記録がそろいます。</p>`}
+        <p id="syncMsg" role="status" class="sync-msg" hidden></p>
+      </div>
+      <div class="surface setting">
+        <h3>${icon("file")}記録をファイルで書き出す・読み込む</h3>
+        <p>トークンを使わずに記録を持ち運べます。読み込むと、今ある記録とまとめます（今の記録は消えません）。</p>
+        <div class="btn-row" style="margin-top:0">
+          <button class="btn glass press" data-act="export"><span>書き出す</span></button>
+          <button class="btn glass press" data-act="import"><span>読み込む</span></button>
+        </div>
+        <input type="file" id="importFile" accept="application/json,.json" hidden>
       </div>
       ${WORDS.length ? `<div class="surface setting">
         <h3>${icon("book")}${esc(SUBJ.name)}の収録データ</h3>
@@ -2421,8 +2656,9 @@
         <p><code>${esc(DATA.repo)}</code> の <code>subjects/</code> にある JSON に問題を足して push すると、次にアプリを開いたとき（または「今すぐ更新」）に反映されます。</p>
       </div>
       <div class="surface setting">
-        <h3>${icon("home")}ホーム画面に追加</h3>
-        <p>共有メニューから「ホーム画面に追加」すると、全画面のアプリとして使えます（ブラウザの「戻る」も出ません）。</p>
+        <h3>${icon("home")}アプリとして使う</h3>
+        <p>スマホ：共有メニューから「ホーム画面に追加」すると、全画面のアプリとして使えます（ブラウザの「戻る」も出ません）。<br>パソコン：Chrome や Edge のアドレスバーにある「インストール」から、アプリとして使えます。広い画面ではサイドバーをいつも出した表示になり、キーボードでも操作できます。</p>
+        ${installPrompt ? `<button class="btn primary block press" data-act="install"><span>${icon("devices")}この端末にアプリとして入れる</span></button>` : ""}
       </div>
       <div class="surface setting">
         <h3>${icon("x")}学習記録をリセット</h3>
@@ -2433,6 +2669,12 @@
         </div>
       </div>`;
     showUpdateState();
+    showSyncState();
+    $("#importFile", view).addEventListener("change", (e) => {
+      const file = e.target.files && e.target.files[0];
+      e.target.value = "";
+      if (file) importRecords(file);
+    });
     view.onclick = (e) => {
       const chip = e.target.closest("[data-test]");
       if (chip) {
@@ -2461,6 +2703,18 @@
         return refreshQuestions(token, true);
       }
       if (a === "refresh") return refreshQuestions(undefined, true);
+      if (a === "sync-on") return startSync();
+      if (a === "sync-now") return syncNow({ manual: true });
+      if (a === "sync-off") return stopSync();
+      if (a === "export") return exportRecords();
+      if (a === "install" && installPrompt) {
+        const prompt = installPrompt;
+        installPrompt = null;
+        prompt.prompt();
+        prompt.userChoice?.finally?.(() => { if (current === "settings") rerender(); });
+        return;
+      }
+      if (a === "import") return $("#importFile", view).click();
       if (a === "forget") {
         if (!confirm("この端末からトークンを削除しますか？（読み込み済みの問題と学習記録は残ります）")) return;
         questionUpdate?.abort();
@@ -2473,14 +2727,17 @@
         if (!confirm(`${SUBJ.name}の学習記録と解答履歴を消去しますか？`)) return;
         delete store.progress[SID];
         store.log = store.log.filter((x) => x.s !== SID);
+        store.resets = { ...store.resets, [SID]: Date.now() };
         dropStudy(SID);
       } else if (a === "reset-all") {
         if (!confirm("すべての教科の学習記録と解答履歴を消去しますか？")) return;
         store.progress = {};
         store.log = [];
+        store.resets = { ...store.resets, "*": Date.now() };
         SUBJECTS.forEach((x) => dropStudy(x.id));
       } else return;
       save();
+      recordsChanged();
       toast("リセットしました");
       updateDrawerSub();
     };
@@ -2493,18 +2750,39 @@
   const drawer = $("#drawer");
   const scrim = $("#scrim");
   const isOpen = () => body.classList.contains("drawer-open");
+  // パソコンなど広い画面（1024px 以上）では、サイドバーをいつも出しておく（開け閉めしない）
+  const wideQuery = window.matchMedia("(min-width: 1024px)");
+  const isWide = () => wideQuery.matches;
 
   function syncOverlayAccess() {
-    const drawerOpen = isOpen();
-    const blocked = drawerOpen || sheetOpen() || subjMenuOpen();
+    const wide = isWide();
+    const drawerOpen = !wide && isOpen();
+    const modal = sheetOpen() || subjMenuOpen();
+    const blocked = drawerOpen || modal;
     view.inert = blocked;
     $("#topbar").inert = blocked;
-    drawer.inert = !drawerOpen;
+    // 広い画面のサイドバーはいつも使える（シートやメニューを開いている間だけ止める）
+    drawer.inert = wide ? modal : !drawerOpen;
+    drawer.setAttribute("aria-hidden", String(!(wide || drawerOpen)));
     sheetWrap.inert = !sheetOpen();
     $("#subjMenu").inert = !subjMenuOpen();
   }
 
+  // 画面の幅が変わったら、サイドバーの出し方を切り替える
+  function applyLayout() {
+    const wide = isWide();
+    body.classList.toggle("wide", wide);
+    if (wide) {
+      clearDrawerDrag();
+      body.classList.remove("drawer-open");
+    }
+    $("#menuBtn").setAttribute("aria-expanded", String(!wide && isOpen()));
+    syncOverlayAccess();
+    alignStrips();
+  }
+
   function openDrawer() {
+    if (isWide()) return;
     toggleDrawerSubj(false);
     closeSubjMenu();
     body.classList.add("drawer-open");
@@ -2516,6 +2794,7 @@
     scrim.style.opacity = "";
   }
   function closeDrawer() {
+    if (isWide()) return;
     body.classList.remove("drawer-open");
     syncOverlayAccess();
     $("#menuBtn").setAttribute("aria-expanded", "false");
@@ -2563,7 +2842,7 @@
       release(false);
       return;
     }
-    if (sheetOpen() || subjMenuOpen() || e.target.closest("[data-noswipe], input, textarea, select")) return;
+    if (isWide() || sheetOpen() || subjMenuOpen() || e.target.closest("[data-noswipe], input, textarea, select")) return;
     const t = e.touches[0];
     // 暗記カードの上は、左右に払って判定する操作に使う。サイドバーは画面の左端から引き出したときだけ開く
     if (t.clientX >= EDGE && e.target.closest(".flip-scene")) return;
@@ -2655,6 +2934,13 @@
   // ユーザー操作があるたびにガードを確認（操作なしの pushState を無視するブラウザ対策）
   ["click", "touchend", "keydown"].forEach((ev) => document.addEventListener(ev, armGuard, { passive: true }));
 
+  // 一覧では / で検索欄へ
+  document.addEventListener("keydown", (e) => {
+    if (e.key !== "/" || current !== "list" || e.altKey || e.ctrlKey || e.metaKey || typing() || sheetOpen() || subjMenuOpen()) return;
+    const q = $("#q", view);
+    if (q) { e.preventDefault(); q.focus(); }
+  });
+
   // デスクトップ用：Esc で閉じる
   document.addEventListener("keydown", (e) => {
     if (e.key !== "Escape") return;
@@ -2686,7 +2972,8 @@
     event.preventDefault();
     options[next].focus();
   });
-  syncOverlayAccess();
+  applyLayout();
+  wideQuery.addEventListener("change", applyLayout);
   renderChrome();
 
   // 現代文単語アプリ時代の記録を引き継いだら、新しいキーに保存して古いキーは消す
@@ -2704,6 +2991,7 @@
   go(resumeAt);
 
   if (DATA.hasToken()) refreshQuestions();
+  if (sync.on) syncNow();
 
   if ("serviceWorker" in navigator && window.isSecureContext) {
     window.addEventListener("load", () => navigator.serviceWorker.register("sw.js").catch(() => {}));

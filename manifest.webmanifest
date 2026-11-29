@@ -1,17 +1,29 @@
 {
   "name": "コタエログ",
   "short_name": "コタエログ",
-  "description": "現代国語・英語・生物・化学・地理・歴史の一問一答を覚えて記録する学習アプリ",
+  "description": "現代国語・英語・生物・化学・地理・歴史の一問一答を覚えて記録する学習アプリ（スマホ・パソコン）",
   "lang": "ja",
   "start_url": "./",
   "scope": "./",
   "display": "standalone",
-  "orientation": "portrait",
+  "orientation": "any",
   "background_color": "#171d38",
   "theme_color": "#171d38",
   "icons": [
-    { "src": "icons/icon-192.png", "sizes": "192x192", "type": "image/png" },
-    { "src": "icons/icon-512.png", "sizes": "512x512", "type": "image/png" },
-    { "src": "icons/icon.svg", "sizes": "any", "type": "image/svg+xml" }
+    {
+      "src": "icons/icon-192.png",
+      "sizes": "192x192",
+      "type": "image/png"
+    },
+    {
+      "src": "icons/icon-512.png",
+      "sizes": "512x512",
+      "type": "image/png"
+    },
+    {
+      "src": "icons/icon.svg",
+      "sizes": "any",
+      "type": "image/svg+xml"
+    }
   ]
 }

@@ -77,6 +77,8 @@
   window.KOTAE_DATA = {
     repo: REPO,
     hasToken: () => !!ls.get(TOKEN_KEY),
+    // 学習記録の同期（js/sync.js）でも同じトークンを使う
+    token: () => ls.get(TOKEN_KEY) || "",
     hasData: () => !!data,
     fetchedAt: () => (data ? data.fetchedAt : null),
     subjects: () => (data ? data.subjects : []),

@@ -1741,3 +1741,91 @@ body[data-page="cards"] .blob, body[data-page="quiz"] .blob { animation-play-sta
   .surface, .face { --surface: var(--surface-solid); }
   .edge-top { -webkit-backdrop-filter: none; backdrop-filter: none; background: var(--bg); }
 }
+
+/* ---------- 同期・書き出し ---------- */
+.sync-state { margin: 0 0 12px; font-size: 13px; font-weight: 700; color: var(--ink-2); font-variant-numeric: tabular-nums; }
+.sync-state.error, .sync-msg { color: var(--bad-ink); }
+.sync-note { margin: 12px 0 0; font-size: 12px; }
+.setting .sync-msg { margin: 10px 0 0; font-size: 13px; font-weight: 700; }
+
+/* ---------- 操作のヒント：指で使う端末では払い方、キーボードのある端末ではキー ---------- */
+.key-hint { display: none; margin: 10px 0 0; text-align: center; font-size: 12px; color: var(--ink-3); }
+kbd {
+  display: inline-block;
+  min-width: 1.9em;
+  padding: 1px 6px;
+  border-radius: 7px;
+  font: 700 11.5px/1.5 var(--font-sans);
+  color: var(--ink-2);
+  text-align: center;
+  background: var(--fill);
+  box-shadow: inset 0 -1px 0 var(--rule), inset 0 0 0 1px var(--rule);
+}
+@media (hover: hover) and (pointer: fine) {
+  .key-hint { display: block; }
+  .swipe-note { display: none; }
+
+  /* マウスを乗せたときの反応（押す前に、押せるものだとわかるように） */
+  .surface.press:hover:not(.is-pressed):not(.correct):not(.wrong):not([disabled]),
+  .word-main:hover, .unit-row:hover, .log-row.press:hover, .subj-opt:not(.on):hover { background-color: var(--surface-hover); }
+  .glass.press:hover:not(.is-pressed):not(.on):not([disabled]) { --glass-bg: var(--glass-hover); }
+  .drawer-nav button:not(.on):hover, .star:hover, .card-check:hover, .icon-btn:hover, .text-btn:hover { background-color: var(--fill); }
+  .bar-col:hover { background: color-mix(in srgb, var(--accent) 8%, transparent); }
+  .unit-row:hover { background-color: color-mix(in srgb, var(--surface-hover) 70%, transparent); }
+}
+:root { --surface-hover: rgba(255, 255, 255, 0.88); --glass-hover: rgba(255, 255, 255, 0.56); }
+@media (prefers-color-scheme: dark) {
+  :root { --surface-hover: rgba(44, 50, 92, 0.66); --glass-hover: rgba(255, 255, 255, 0.15); }
+}
+
+/* ============================================================
+   パソコン・タブレット（広い画面）
+   サイドバーはいつも出しておく浮いたガラスのパネル（macOS・iPadOS のサイドバーと同じ形）。
+   中身はサイドバーの右の広い場所に、画面ごとにちょうどよい幅で置く
+   ============================================================ */
+@media (min-width: 1024px) {
+  :root { --side-x: 12px; --side-w: 272px; --side-end: calc(var(--side-x) + var(--side-w)); }
+  .drawer {
+    top: calc(var(--safe-t) + 12px);
+    bottom: calc(var(--safe-b) + 12px);
+    left: var(--side-x);
+    width: var(--side-w);
+    transform: none;
+    transition: none;
+  }
+  .scrim, #menuBtn, .drawer-hint, .topbar > .brand-mark { display: none; }
+  .topbar {
+    top: calc(var(--safe-t) + 12px);
+    left: calc(var(--side-end) + 12px);
+    right: 16px;
+    max-width: none;
+    margin: 0;
+    padding-left: 22px;
+  }
+  .scroller, .edge-top { left: var(--side-end); }
+  .view {
+    max-width: 760px;
+    padding: calc(var(--safe-t) + var(--top-h) + 40px) 28px calc(var(--over) + var(--safe-b) + 40px);
+  }
+  .view[data-page="home"], .view[data-page="records"] { max-width: 1020px; }
+  .view[data-page="list"], .view[data-page="weak"] { max-width: 940px; }
+  .chips { margin-inline: -28px; padding-inline: 28px; }
+  .cat-list { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .kpi-grid { grid-template-columns: repeat(4, 1fr); }
+  .word-list { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .options { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .flip-scene { height: clamp(360px, calc(100svh - 360px), 560px); }
+  .toast { left: calc(50% + var(--side-end) / 2); }
+  /* 詳細は画面の真ん中に出す（下から出るシートは、広い画面では目線から遠い） */
+  .sheet-wrap { align-items: center; justify-content: center; padding-left: var(--side-end); }
+  .sheet {
+    width: min(560px, calc(100% - 48px));
+    max-height: min(84vh, 760px);
+    margin: 0 auto;
+    transform: translateY(18px) scale(0.96);
+    opacity: 0;
+    transition: transform 0.45s var(--spring), opacity 0.25s var(--ease);
+  }
+  .sheet-wrap.open .sheet { transform: none; opacity: 1; }
+  .sheet .grabber { visibility: hidden; }
+}
