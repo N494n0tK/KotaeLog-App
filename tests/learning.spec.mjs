@@ -430,6 +430,21 @@ test("前に覚えた語は、決まった日数がたつと「今日の復習�
   await expect(page.locator("[data-review]")).toHaveCount(0);
 });
 
+test("ホームの達成度は、問題ごとの直近3回の正解の数の平均で、段階ごとに色分けして出す", async ({ page }) => {
+  await openWith(page, [{ id: "jp", name: "現代国語", items }], { settings: {}, progress: { jp: {
+    風: { s: 2, h: "111", t: 1 }, // 3回とも正解 → 定着
+    月: { s: 1, h: "1", t: 1 }, // 1回しか解いていない → 3回のうち1回
+    星: { s: 1, h: "0110", t: 1 }, // 直近3回は「110」 → あと少し
+    ことば: { s: 1, h: "000", t: 1 }, // まだ
+  } } }); // 言語 はまだ解いていない
+  // (3 + 1 + 2 + 0 + 0) ÷ (5語 × 3回) = 40%
+  await expect(page.locator(".ring-label b")).toContainText("40");
+  await expect(page.locator(".ring-label small")).toHaveText("達成度");
+  expect(await page.locator(".stat-row .stat").allTextContents()).toEqual(["定着 1", "あと少し 1", "練習中 1", "まだ 1", "未学習 1"]);
+  // 解いた4段階の弧が1つずつ描かれる
+  await expect.poll(() => page.locator(".ring .seg").evaluateAll(els => els.map(el => parseFloat(el.style.strokeDasharray) > 0))).toEqual([true, true, true, true]);
+});
+
 test("上のバーの画面名は、よくある iPhone の幅で切れない", async ({ page }) => {
   await openHome(page);
   for (const width of [375, 390, 402, 430]) {

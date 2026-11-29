@@ -1240,18 +1240,50 @@
     renderHomeBody(0);
   };
 
-  // ホームの中身（単元の帯の下）。dir があれば、タブを切り替えたときの差し替え（数字は前の値から動かす）
+  // ---------- ホームの達成度 ----------
+  // 問題ごとに、直近3回の解答のうち何回正解したかを数える。まだ3回解いていない分は正解に数えない
+  // （1回正解しただけで 100% にならないように）。達成度はその平均で、3回とも正解なら 100%。
+  // 円グラフは段階ごとの割合（未学習は下地の輪のまま）
+  const STAGES = [
+    ["s3", "定着", "直近3回とも正解"],
+    ["s2", "あと少し", "直近3回のうち2回正解"],
+    ["s1", "練習中", "直近3回のうち1回正解"],
+    ["s0", "まだ", "直近3回に正解なし"],
+    ["new", "未学習", "まだ解いていない"],
+  ];
+  function achievement(list) {
+    const n = { s3: 0, s2: 0, s1: 0, s0: 0, new: 0 };
+    let sum = 0;
+    for (const w of list) {
+      const h = String(prog(w.key).h || "");
+      if (!h) { n.new++; continue; }
+      const ok = [...h.slice(-3)].filter((c) => c === "1").length;
+      sum += ok;
+      n[`s${ok}`]++;
+    }
+    return { n, pct: list.length ? Math.round((sum / (list.length * 3)) * 100) : 0 };
+  }
+
+  // ホームの中身（単元の帯の下）。dir があれば、タブを切り替えたときの差し替え（数字と円グラフは前の値から動かす）
   function renderHomeBody(dir = 0) {
     const box = $("#homeBody", view);
     if (!box) return;
     const prev = dir ? readCounts(box) : null;
-    const oldBar = dir ? $(".ring .arc", box) : null;
+    const oldSegs = dir ? Object.fromEntries($$(".ring .seg", box).map((el) => [el.dataset.k, { a: el.style.strokeDasharray, o: el.style.strokeDashoffset }])) : {};
     const rw = rangeWords();
-    const c = counts(rw);
+    const a = achievement(rw);
     const total = rw.length || 1;
-    const pct = Math.round((c[MASTERED] / total) * 100);
     const R = 48, C = 2 * Math.PI * R; // 円の周の長さ
-    const startOffset = oldBar ? getComputedStyle(oldBar).strokeDashoffset || C : C;
+    // 段階ごとの弧。弧と弧のあいだには少しすき間をあける
+    const drawn = STAGES.slice(0, 4).filter(([k]) => a.n[k] > 0).length;
+    const gap = drawn > 1 ? 2.4 : 0;
+    let at = 0;
+    const segs = STAGES.slice(0, 4).map(([k], i) => {
+      const len = (a.n[k] / total) * C;
+      const seg = { k, i, from: at, len: a.n[k] ? Math.max(0.5, len - gap) : 0 };
+      at += len;
+      return seg;
+    });
     const h = new Date().getHours();
     const greet = h < 5 ? "夜更かしの<br>ひと勉強" : h < 11 ? "おはよう。<br>朝の1セット" : h < 17 ? "すきま時間に<br>コツコツと" : "今日の仕上げに<br>もう一歩";
     const weak = WORDS.filter((w) => isWeak(w.key)).length;
@@ -1265,21 +1297,19 @@
     box.innerHTML = `
       <section class="hero surface cover">
         ${glassDeck(`<div class="ring">
-          <svg viewBox="0 0 112 112">
-            <defs><linearGradient id="ringGrad" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="var(--accent)"/><stop offset="1" stop-color="var(--accent-2)"/></linearGradient></defs>
+          <svg viewBox="0 0 112 112" role="img" aria-label="達成度 ${a.pct}%（直近3回の正解の数：${STAGES.map(([k, l]) => `${l} ${a.n[k]}`).join("、")}）">
             <circle class="track" cx="56" cy="56" r="${R}" fill="none" stroke-width="10"/>
-            <circle class="arc" cx="56" cy="56" r="${R}" fill="none" stroke-width="10" stroke-linecap="round" stroke-dasharray="${C} ${C * 2}" style="stroke-dashoffset:${startOffset}"/>
+            ${segs.map((g) => `<circle class="seg seg-${g.k}" data-k="${g.k}" cx="56" cy="56" r="${R}" fill="none" stroke-width="10" style="--i:${g.i};stroke-dasharray:${oldSegs[g.k]?.a || `0 ${C}`};stroke-dashoffset:${oldSegs[g.k]?.o || -g.from}"/>`).join("")}
           </svg>
-          <div class="ring-label"><div><b>${num("pct", pct)}<span style="font-size:15px">%</span></b><small>習得率</small></div></div>
+          <div class="ring-label"><div><b>${num("pct", a.pct)}<span style="font-size:15px">%</span></b><small>達成度</small></div></div>
         </div>`)}
         <div class="hero-stats">
           <div class="hero-subj"><span class="subj-dot"></span><span class="hero-range">${esc(SUBJ.name)} ・ ${esc(rangeLabel())}</span></div>
           <div class="hero-greet">${greet}</div>
         </div>
-        <div class="stat-row">
-            <span class="stat"><span class="dot c-mastered"></span>覚えた <b>${num("m", c[MASTERED])}</b></span>
-            <span class="stat"><span class="dot c-learning"></span>学習中 <b>${num("l", c[LEARNING])}</b></span>
-            <span class="stat"><span class="dot c-new"></span>未学習 <b>${num("n", c[NEW])}</b></span>
+        <div class="stat-row" title="直近3回の解答のうち、何回正解したか">
+          <span class="stat-cap">直近3回</span>
+          ${STAGES.map(([k, label, hint]) => `<span class="stat" title="${hint}"><span class="dot dot-${k}"></span>${label} <b>${num(`st-${k}`, a.n[k])}</b></span>`).join("")}
         </div>
       </section>
 
@@ -1316,8 +1346,13 @@
       countUp(box);
       slideEls([$(".hero-stats", box)], dir);
     }
-    const bar = $(".ring .arc", box);
-    const setRing = () => { bar.style.strokeDashoffset = String(C * (1 - c[MASTERED] / total)); };
+    // 各段階の弧を、今の割合まで伸ばす
+    const setRing = () => segs.forEach((g) => {
+      const el = $(`.ring .seg-${g.k}`, box);
+      if (!el) return;
+      el.style.strokeDasharray = `${g.len} ${C}`;
+      el.style.strokeDashoffset = String(-g.from);
+    });
     if (motionPreference.matches) setRing();
     else requestAnimationFrame(() => requestAnimationFrame(setRing));
   }

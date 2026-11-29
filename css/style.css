@@ -474,7 +474,12 @@ body.scrolled .edge-top { opacity: 1; }
 .ring svg { width: 100%; height: 100%; transform: rotate(-90deg); }
 .ring .track { stroke: rgba(255, 255, 255, 0.35); }
 /* 習得率の弧。真上から時計回りに伸ばす（グラフの棒 .bar とは別の名前にして、棒の伸びる演出がかからないようにする） */
-.ring .arc { stroke: url(#ringGrad); transition: stroke-dashoffset 1.2s var(--ease); }
+/* 達成度の円グラフ：直近3回の正解の数で段階ごとに色分けした弧（未学習は下地の輪のまま）。前の段階から順に伸びる */
+.ring .seg { transition: stroke-dasharray 1s var(--ease), stroke-dashoffset 1s var(--ease); transition-delay: calc(var(--i, 0) * 110ms); }
+.ring .seg-s3 { stroke: var(--st3); }
+.ring .seg-s2 { stroke: var(--st2); }
+.ring .seg-s1 { stroke: var(--st1); }
+.ring .seg-s0 { stroke: var(--st0); }
 .ring-label { position: absolute; inset: 0; display: grid; place-items: center; text-align: center; line-height: 1.1; }
 .ring-label b { font-size: 28px; font-weight: 700; font-variant-numeric: tabular-nums; }
 .ring-label small { display: block; font-size: 12px; color: var(--ink-2); letter-spacing: 0.08em; }
@@ -1828,4 +1833,42 @@ kbd {
   }
   .sheet-wrap.open .sheet { transform: none; opacity: 1; }
   .sheet .grabber { visibility: hidden; }
+}
+
+/* ---------- ホームの達成度の段階（円グラフの色と、表紙の下の凡例） ---------- */
+:root { --st3: #14b88a; --st2: #8dc63f; --st1: #ffb020; --st0: #ff5c7a; --st-new: #a3afc7; }
+.dot-s3 { background: var(--st3); }
+.dot-s2 { background: var(--st2); }
+.dot-s1 { background: var(--st1); }
+.dot-s0 { background: var(--st0); }
+.dot-new { background: var(--st-new); }
+.cover .stat-cap { align-self: center; margin-right: 2px; font-size: 12px; font-weight: 700; letter-spacing: 0.04em; color: rgba(255, 255, 255, 0.78); white-space: nowrap; }
+
+/* ---------- 文字の大きさ：カード・問題の箱の大きさに合わせる ----------
+   画面の幅ではなく、カード（.face）・裏面の中身・クイズの問題の箱・詳細の幅を基準にする。
+   スマホでも少し大きくし、パソコンの大きいカードではそのぶん大きく出す。
+   cqi に対応していない古いブラウザでは、これまでの大きさのまま */
+@supports (width: 1cqi) {
+  .face, .back-scroll, .q-card, .sheet-body { container-type: inline-size; }
+  .fit.fit { font-size: max(20px, min(var(--max), calc((100cqi - var(--pad)) / (var(--len, 1) * 1.1)))); }
+  .big-word { --max: clamp(44px, 17cqi, 108px); --pad: 8px; }
+  .front-meaning { font-size: clamp(19px, 6.4cqi, 30px); }
+  .face .tag { font-size: clamp(12px, 2.4cqi, 14px); }
+  .face .tap-hint { font-size: clamp(12px, 2.4cqi, 15px); }
+  .back-word { --max: clamp(30px, 9.5cqi, 56px); --pad: 4px; }
+  .back-reading { font-size: clamp(15px, 3.8cqi, 20px); }
+  .back-meaning { font-size: clamp(19px, 5.6cqi, 30px); }
+  .back-example { font-size: clamp(16px, 4.4cqi, 22px); }
+  .rel { font-size: clamp(13px, 3.6cqi, 18px); }
+  .q-word { --max: clamp(36px, 13.5cqi, 88px); --pad: 8px; }
+  .q-meaning { font-size: clamp(17px, 5.4cqi, 28px); }
+  .sheet .back-word { --max: clamp(32px, 10cqi, 44px); --pad: 4px; }
+}
+@media (min-width: 1024px) {
+  .opt { font-size: 17px; }
+  .opt.serif { font-size: 25px; }
+  .opt .no { width: 30px; height: 30px; font-size: 14px; }
+  .feedback { font-size: 16px; }
+  .feedback b { font-size: 22px; }
+  .face .tag { padding: 5px 12px; }
 }
