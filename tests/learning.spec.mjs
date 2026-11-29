@@ -662,6 +662,129 @@ test("パソコンの広い画面ではサイドバーをいつも出し、キ�
   }
 });
 
+test("サイドバーの「コタエログ」から全教科のダッシュボードを開き、教科を押すとその教科のホームへ移る", async ({ page }) => {
+  const day = 864e5;
+  const now = Date.now();
+  await openWith(page, subjects, {
+    settings: { cardShuffle: false },
+    progress: {
+      // 現代国語：(3 + 1) ÷ (5問 × 3回) = 27%。風は 1日ごとの復習で、2日たっている
+      jp: { 風: { s: 2, h: "111", lv: 1, a: now - 2 * day, t: 1 }, 月: { s: 1, h: "10", t: 1 } },
+      // 美術：2 ÷ (4問 × 3回) = 17%
+      art: { 月: { s: 1, h: "011", t: 1 } },
+    },
+    log: [
+      { t: now - 2 * day, s: "jp", w: "月", ok: 1, m: "c" },
+      { t: now - 2000, s: "art", w: "月", ok: 0, m: "q" },
+      { t: now - 1000, s: "jp", w: "風", ok: 1, m: "c" },
+    ],
+  });
+  // 見出しの下に全教科の達成度：(4 + 2) ÷ (9問 × 3回) = 22%
+  await expect(page.locator("#drawerSub")).toHaveText("全教科 ・ 達成度 22%");
+  await page.locator("#menuBtn").tap();
+  await page.locator("#drawerHome").tap();
+  await expect(page.locator("#view")).toHaveAttribute("data-page", "dashboard");
+  await expect(page.locator("#viewTitle")).toHaveText("ダッシュボード");
+  await expect(page.locator("#drawerHome")).toHaveClass(/\bon\b/);
+
+  await expect(page.locator(".dr-center b")).toContainText("22");
+  expect(await page.locator(".dr-legend li").allTextContents()).toEqual(["現代国語27%", "美術17%"]);
+  // 解いた教科の輪が伸びる
+  await expect.poll(() => page.locator(".dr-arc").evaluateAll(els => els.map(el => parseFloat(el.style.strokeDasharray) > 0))).toEqual([true, true]);
+  await expect(page.locator(".k-today .wk-val")).toHaveText("2問");
+  await expect(page.locator(".k-today .wk-note")).toHaveText("正答率 50%");
+  await expect(page.locator(".k-streak .wk-val")).toHaveText("1日");
+  await expect(page.locator(".k-rate .wk-val")).toHaveText("67%");
+  await expect(page.locator(".k-due .wk-val")).toHaveText("1件");
+  await expect(page.locator(".k-due .wk-note")).toHaveText("現代国語");
+
+  // 教科ごと：学習中の教科に印。直近14日は教科ごとに積み上げ、今日の内訳を出す
+  await expect(page.locator(".w-subj")).toHaveCount(2);
+  await expect(page.locator(".w-subj.on")).toContainText("学習中");
+  await expect(page.locator(".w-subj.on")).toHaveAttribute("data-dash-subj", "jp");
+  await expect(page.locator(".dbar-col.today .dbar i")).toHaveCount(2);
+  expect(await page.locator("#dashLegend .dl-item").allTextContents()).toEqual(["現代国語1", "美術1"]);
+  // 2日前を選ぶと、その日の内訳に変わる
+  await page.locator('.dbar-col[data-i="11"]').tap();
+  await expect(page.locator("#dashTip")).toContainText("1問 ・ 正答率 100%");
+  expect(await page.locator("#dashLegend .dl-item").allTextContents()).toEqual(["現代国語1", "美術0"]);
+  // 学習カレンダー：解いた日（2日）だけ色がつく。押すとその日の内訳
+  await expect(page.locator(".heat .hc.l4, .heat .hc.l3, .heat .hc.l2, .heat .hc.l1")).toHaveCount(2);
+  await page.locator(".heat .hc.l4").last().tap();
+  await expect(page.locator("#heatTip")).toContainText("2問 ・ おもに");
+
+  // 背景：色の玉の代わりに、教科の色の空を出す
+  await expect(page.locator(".sky")).toHaveCSS("visibility", "visible");
+  await expect(page.locator(".sky-layer")).toHaveCount(2);
+
+  // 教科を押すと、その教科に切り替えてホームへ。空は消える
+  await page.locator('.w-subj[data-dash-subj="art"]').tap();
+  await expect(page.locator("#view")).toHaveAttribute("data-page", "home");
+  await expect(page.locator(".hero-range")).toContainText("美術");
+  await expect(page.locator(".sky")).toHaveCSS("visibility", "hidden");
+});
+
+test("ダッシュボードの空は教科の色を順に移り変わり、動きを減らす設定では止まる", async ({ page }) => {
+  await page.clock.install();
+  await openHome(page);
+  await page.locator("#menuBtn").tap();
+  await page.locator("#drawerHome").tap();
+  const layers = () => page.locator(".sky-layer").evaluateAll(ls => ls.map(l => ({ k1: l.style.getPropertyValue("--k1"), z: l.style.zIndex, moving: l.getAnimations().length })));
+  // はじめは最初の教科（現代国語）の色
+  expect((await layers())[0].k1).toBe("#6250d6");
+  // 少しすると、上に重ねた層に次の教科（美術）の色を塗って、ゆっくり浮かび上がらせる
+  await page.clock.runFor(2400);
+  expect((await layers())[1]).toEqual({ k1: "#2a78d6", z: "2", moving: 1 });
+
+  // 動きを減らす設定：開き直しても、移り変わりも漂いもしない
+  await page.emulateMedia({ reducedMotion: "reduce" });
+  await nav(page, "home");
+  await page.locator("#menuBtn").tap();
+  await page.locator("#drawerHome").tap();
+  const before = await layers();
+  await page.clock.runFor(20000);
+  expect(await layers()).toEqual(before);
+  expect(before.every(l => l.moving === 0)).toBe(true);
+  await expect(page.locator(".sky")).toHaveCSS("animation-name", "none");
+});
+
+test("問題をまだ読み込んでいなくても、ダッシュボードから接続の設定へ進める", async ({ page }) => {
+  await page.route("https://fonts.googleapis.com/**", route => route.fulfill({ contentType: "text/css", body: "" }));
+  await page.goto("/");
+  await expect(page.locator("#drawerSub")).toHaveText("問題を読み込んでください");
+  await page.locator("#menuBtn").tap();
+  await page.locator("#drawerHome").tap();
+  await expect(page.locator(".w-welcome")).toBeVisible();
+  await expect(page.locator(".k-today .wk-val")).toHaveText("0問");
+  await page.locator('.w-welcome [data-go="settings"]').tap();
+  await expect(page.locator("#view")).toHaveAttribute("data-page", "settings");
+});
+
+test("パソコンでもサイドバーの見出しからダッシュボードを開き、ウィジェットを横に並べる", async ({ browser, baseURL }) => {
+  const pc = await newDevice(browser, baseURL, { mobile: false });
+  const { page } = pc;
+  try {
+    // 並び方を測るので、ウィジェットが浮かび上がる動きは止めておく
+    await page.emulateMedia({ reducedMotion: "reduce" });
+    await page.locator("#drawerHome").click();
+    await expect(page.locator("#view")).toHaveAttribute("data-page", "dashboard");
+    // 達成度の輪と数字のウィジェットは横に並び、教科は3列
+    const rings = await page.locator(".w-rings").boundingBox();
+    const kpis = await page.locator(".w-kpis").boundingBox();
+    expect(Math.abs(rings.y - kpis.y)).toBeLessThan(2);
+    expect(kpis.x).toBeGreaterThanOrEqual(rings.x + rings.width);
+    const cols = await page.locator(".w-subjects").evaluate(el => getComputedStyle(el).gridTemplateColumns.split(" ").length);
+    expect(cols).toBe(3);
+    // くわしい記録は、全教科の記録を開く
+    await page.locator("[data-dash-records]").click();
+    await expect(page.locator("#view")).toHaveAttribute("data-page", "records");
+    await expect(page.locator('[data-scope="all"]')).toHaveAttribute("aria-selected", "true");
+    await expect(page.locator("#drawerHome")).not.toHaveClass(/\bon\b/);
+  } finally {
+    await pc.context.close();
+  }
+});
+
 test.describe("オフライン起動", () => {
   test.use({ serviceWorkers: "allow" });
   test("初回のインストール後にオフラインで開き直せる", async ({ page }) => {
